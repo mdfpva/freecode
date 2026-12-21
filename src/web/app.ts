@@ -26,7 +26,8 @@ import {
   type WebProviderChoice,
   type WebSettings,
 } from "./settings.ts";
-import { BROWSER_WORKSPACE_CWD, runLocalAgent } from "./local-agent.ts";
+import { BROWSER_WORKSPACE_CWD, compactLocalSession, runLocalAgent } from "./local-agent.ts";
+import { COMPACTION_PREFIX, isCompactionSummary } from "../core/compaction.ts";
 import * as remote from "./remote.ts";
 import { safeStorage } from "./storage.ts";
 
@@ -68,6 +69,7 @@ const backdropEl = byId<HTMLDivElement>("backdrop");
 const permissionSlot = byId<HTMLDivElement>("permission-slot");
 const chipAuto = byId<HTMLButtonElement>("chip-auto");
 const chipPlan = byId<HTMLButtonElement>("chip-plan");
+const btnCompact = byId<HTMLButtonElement>("btn-compact");
 const composerEl = byId<HTMLFormElement>("composer");
 const promptEl = byId<HTMLTextAreaElement>("prompt");
 const btnSend = byId<HTMLButtonElement>("btn-send");
@@ -481,6 +483,20 @@ function appendUserBubble(text: string): void {
   });
 }
 
+function appendCompactionSummary(content: string): void {
+  withAutoScroll(() => {
+    const row = el("div", "msg compact-summary");
+    const details = document.createElement("details");
+    const summary = document.createElement("summary");
+    summary.textContent = "Conversation summary (earlier messages compacted)";
+    const body = el("div", "md");
+    renderMarkdownInto(body, content.startsWith(COMPACTION_PREFIX) ? content.slice(COMPACTION_PREFIX.length) : content);
+    details.append(summary, body);
+    row.appendChild(details);
+    messagesEl.appendChild(row);
+  });
+}
+
 function createAssistantShell(): { root: HTMLDivElement; md: HTMLDivElement; tools: HTMLDivElement } {
   const row = el("div", "msg assistant");
   const avatar = el("div", "avatar", "FC");
@@ -669,7 +685,8 @@ function renderSession(): void {
   }
   for (const message of session.messages) {
     if (message.role === "user") {
-      appendUserBubble(message.content);
+      if (isCompactionSummary(message)) appendCompactionSummary(message.content);
+      else appendUserBubble(message.content);
     } else if (message.role === "assistant") {
       const { root, md, tools } = createAssistantShell();
       if (message.content.trim().length > 0) {
@@ -756,6 +773,7 @@ function autoGrowPrompt(): void {
 function updateComposerUI(): void {
   btnSend.classList.toggle("hidden", running);
   btnStop.classList.toggle("hidden", !running);
+  btnCompact.disabled = running;
   composerEl.classList.toggle("running", running);
 
   chipAuto.classList.toggle("active", settings.autoApprove);
@@ -910,6 +928,11 @@ function createRunEventHandler(
         break;
       case "tool-result":
         ensureBubble().setToolResult(event.call, event.result, event.result.isError ? "error" : "ok");
+        break;
+      case "compaction":
+        ensureBubble().note(
+          `Compacted ${event.removedMessages} earlier message${event.removedMessages === 1 ? "" : "s"} into a summary (kept ${event.keptMessages}).`,
+        );
         break;
       case "error":
         if (event.message === "Aborted") {
@@ -1513,6 +1536,61 @@ async function deleteFileFromEditor(): Promise<void> {
 /* Event wiring                                                               */
 /* -------------------------------------------------------------------------- */
 
+async function compactCurrentSession(): Promise<void> {
+  if (running) {
+    toast("Stop the current response before compacting.", "info");
+    return;
+  }
+  if (session.messages.length === 0) {
+    toast("Nothing to compact yet.", "info");
+    return;
+  }
+  btnCompact.disabled = true;
+  try {
+    if (settings.mode === "local") {
+      const result = await compactLocalSession({ settings: { ...settings }, session });
+      if (!result.compacted) {
+        toast("Nothing to compact yet.", "info");
+        return;
+      }
+      await store.save(session);
+      sessionPersisted = true;
+      renderSession();
+      void refreshSessions();
+      toast(
+        `Compacted ${result.removedMessages} earlier messages into a summary (kept ${result.keptMessages}).`,
+        "success",
+      );
+      return;
+    }
+    if (!settings.serverUrl) {
+      toast("Set the FreeCode server URL in Settings first.", "error");
+      openSettings();
+      return;
+    }
+    if (!sessionPersisted) {
+      toast("Nothing to compact yet.", "info");
+      return;
+    }
+    const result = await remote.compactRemoteSession(settings.serverUrl, settings.token, session.id);
+    session = result.session;
+    if (!result.compacted) {
+      toast("Nothing to compact yet.", "info");
+      return;
+    }
+    renderSession();
+    void refreshSessions();
+    toast(
+      `Compacted ${result.removedMessages} earlier messages into a summary (kept ${result.keptMessages}).`,
+      "success",
+    );
+  } catch (error) {
+    toast(`Compaction failed: ${errorText(error)}`, "error");
+  } finally {
+    btnCompact.disabled = running;
+  }
+}
+
 function bindEvents(): void {
   btnMenu.addEventListener("click", () => {
     if (isMobileDrawerMode()) {
@@ -1543,6 +1621,10 @@ function bindEvents(): void {
 
   btnNewSession.addEventListener("click", () => {
     newSession();
+  });
+
+  btnCompact.addEventListener("click", () => {
+    void compactCurrentSession();
   });
 
   sessionSearchInput.addEventListener("input", () => {

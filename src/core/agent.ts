@@ -17,11 +17,27 @@ import type { ToolRegistry } from "./tools/registry.ts";
 import { effectivePermission } from "./permissions.ts";
 import { appendSessionMessage, deriveTitle } from "./session.ts";
 import { generateSessionTitle } from "./title.ts";
+import {
+  DEFAULT_COMPACT_KEEP_TOKENS,
+  DEFAULT_COMPACT_THRESHOLD,
+  compactSession,
+  effectiveKeepTokens,
+  estimateContextTokens,
+} from "./compaction.ts";
 import { isAbortError, throwIfAborted } from "./abort.ts";
 
 export interface AgentTitleModel {
   provider: Provider;
   model: string;
+}
+
+export interface AgentCompactionOptions {
+  /** Model used to summarize older messages; defaults to the run's main model. */
+  model?: AgentTitleModel;
+  /** Estimated prompt-token threshold for automatic compaction; 0 disables auto compaction. */
+  threshold?: number;
+  /** Estimated tokens of recent turns kept verbatim after compaction. */
+  keepTokens?: number;
 }
 
 export interface AgentRunOptions {
@@ -38,6 +54,8 @@ export interface AgentRunOptions {
   askPermission?: (request: PermissionRequest) => Promise<boolean>;
   /** Optional model used to replace the first prompt's derived session title with a concise generated title. */
   titleModel?: AgentTitleModel;
+  /** Automatic context compaction settings (enabled at DEFAULT_COMPACT_THRESHOLD by default). */
+  compaction?: AgentCompactionOptions;
   onEvent?: (event: AgentEvent) => void | Promise<void>;
   saveSession?: (session: Session) => Promise<void>;
   signal?: AbortSignal;
@@ -81,6 +99,8 @@ export async function runAgent(options: AgentRunOptions, prompt: string): Promis
   const definitions = tools.map((tool) => tool.definition);
   const session = options.session;
   const maxSteps = Math.max(1, options.maxSteps ?? 40);
+  const compactThreshold = options.compaction?.threshold ?? DEFAULT_COMPACT_THRESHOLD;
+  const compactKeepTokens = options.compaction?.keepTokens ?? DEFAULT_COMPACT_KEEP_TOKENS;
 
   async function emit<K extends AgentEventType>(event: { type: K } & AgentEventMap[K]): Promise<void> {
     if (!options.onEvent) return;
@@ -125,6 +145,34 @@ export async function runAgent(options: AgentRunOptions, prompt: string): Promis
     if (options.signal?.aborted) {
       await abortRun();
       break;
+    }
+    if (
+      compactThreshold > 0 &&
+      estimateContextTokens(options.systemPrompt, session.messages, definitions) > compactThreshold
+    ) {
+      const summaryModel = options.compaction?.model ?? {
+        provider: options.provider,
+        model: providerModel,
+      };
+      const compaction = await compactSession(session, {
+        provider: summaryModel.provider,
+        model: summaryModel.model,
+        keepTokens: effectiveKeepTokens(compactThreshold, compactKeepTokens),
+        signal: options.signal,
+      });
+      if (options.signal?.aborted) {
+        await abortRun();
+        break;
+      }
+      if (compaction.compacted) {
+        await save();
+        await emit({
+          type: "compaction",
+          removedMessages: compaction.removedMessages,
+          keptMessages: compaction.keptMessages,
+          summary: compaction.summary ?? "",
+        });
+      }
     }
     await emit({ type: "step-start", step });
 

@@ -5,6 +5,7 @@ import { detectDefaultModel, redactConfig } from "../core/config.ts";
 import type { AgentEvent, Session } from "../core/types.ts";
 import { createSession } from "../core/session.ts";
 import { runAgent } from "../core/agent.ts";
+import { compactSession } from "../core/compaction.ts";
 import { NAME, VERSION } from "../version.ts";
 import {
   createStyle,
@@ -37,7 +38,7 @@ Usage:
   freecode                              Start an interactive session
   freecode "prompt"                     Run a one-shot prompt
   freecode run [options] [prompt...]    Run one-shot (reads stdin if piped)
-  freecode sessions [list|search|show|delete]  Manage saved sessions
+  freecode sessions [list|search|show|compact|delete]  Manage saved sessions
   freecode models [--json]              List models and provider readiness
   freecode config [path|--json]         Show effective config (secrets redacted)
   freecode serve [options]              Start HTTP API + mobile-friendly web UI/PWA
@@ -236,6 +237,11 @@ function buildRunEventPrinter(options: {
           process.stderr.write(`${style.dim("  ✓ " + previewText(event.result.output, 200))}\n`);
         }
         break;
+      case "compaction":
+        process.stderr.write(
+          `${style.dim(`↺ compacted context: summarized ${event.removedMessages} messages, kept ${event.keptMessages}`)}\n`,
+        );
+        break;
       case "error":
         process.stderr.write(`${style.red("Error:")} ${event.message}\n`);
         break;
@@ -329,6 +335,7 @@ async function commandRun(
         autoApprove,
         planMode: parsed.plan,
         titleModel: runtime.titleModel,
+        compaction: runtime.compaction,
         onEvent: printer.onEvent,
         saveSession: (updated) => store.save(updated),
       },
@@ -512,6 +519,73 @@ async function commandSessions(
     return 0;
   }
 
+  if (subcommand === "compact") {
+    if (!idArg) throw new Error("Usage: freecode sessions compact <id>");
+    const session = await store.load(idArg);
+    if (!session) {
+      process.stderr.write(`Session not found: ${idArg}\n`);
+      return 1;
+    }
+    let runtime: NodeRuntime;
+    try {
+      const loaded = await loadConfig({
+        cwd: process.cwd(),
+        configPath: parsed.configPath,
+        env,
+      });
+      runtime = await createNodeRuntime({
+        cwd: session.cwd,
+        config: loaded.config,
+        env,
+        modelRef: session.model ?? undefined,
+      });
+    } catch (error) {
+      process.stderr.write(`Error: ${errorText(error)}\n`);
+      return 1;
+    }
+    try {
+      for (const warning of runtime.warnings) {
+        process.stderr.write(`Warning: ${warning}\n`);
+      }
+      const summaryModel = runtime.compaction.model ?? {
+        provider: runtime.provider,
+        model: runtime.model.model,
+      };
+      const result = await compactSession(session, {
+        provider: summaryModel.provider,
+        model: summaryModel.model,
+        keepTokens: runtime.compaction.keepTokens,
+        force: true,
+      });
+      if (result.compacted) await store.save(session);
+      if (parsed.json) {
+        process.stdout.write(
+          `${JSON.stringify(
+            {
+              session,
+              compacted: result.compacted,
+              removedMessages: result.removedMessages,
+              keptMessages: result.keptMessages,
+            },
+            null,
+            2,
+          )}\n`,
+        );
+        return 0;
+      }
+      if (result.compacted) {
+        process.stdout.write(
+          `Compacted session ${session.id}: summarized ${result.removedMessages} messages, kept ${result.keptMessages}.\n`,
+        );
+      } else {
+        process.stdout.write(`Nothing to compact in session ${session.id}.\n`);
+      }
+      return 0;
+    } finally {
+      await runtime.close();
+    }
+  }
+
   if (subcommand === "delete" || subcommand === "rm") {
     if (!idArg) throw new Error("Usage: freecode sessions delete <id>");
     const deleted = await store.delete(idArg);
@@ -523,7 +597,7 @@ async function commandSessions(
     return 0;
   }
 
-  throw new Error(`Unknown sessions subcommand: ${subcommand}. Use list, search, show, or delete.`);
+  throw new Error(`Unknown sessions subcommand: ${subcommand}. Use list, search, show, compact, or delete.`);
 }
 
 function commandModels(

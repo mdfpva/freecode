@@ -26,6 +26,10 @@ export interface AgentConfig {
   maxSteps?: number;
   maxTokens?: number;
   systemPrompt?: string;
+  /** Estimated-token threshold for automatic context compaction (0 disables auto compaction). */
+  compactThreshold?: number;
+  /** Estimated tokens of recent conversation kept verbatim after compaction. */
+  compactKeepTokens?: number;
 }
 
 export interface ServerConfig {

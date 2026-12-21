@@ -7,6 +7,7 @@ import type { FreeCodeConfig } from "../core/config.ts";
 import { detectDefaultModel } from "../core/config.ts";
 import type { AgentEvent, Session } from "../core/types.ts";
 import { runAgent } from "../core/agent.ts";
+import { compactSession } from "../core/compaction.ts";
 import { NAME, VERSION } from "../version.ts";
 import { createNodeRuntime, createNodeTooling } from "./runtime.ts";
 import { connectMcpServers } from "./mcp.ts";
@@ -281,6 +282,7 @@ export async function startServer(options: ServerOptions = {}): Promise<RunningS
               maxSteps: config.agent?.maxSteps,
               maxTokens: config.agent?.maxTokens,
               titleModel: runtime.titleModel,
+              compaction: runtime.compaction,
               permission: config.permission,
               autoApprove: body.auto === true || config.autoApprove === true || options.autoApprove === true,
               planMode: body.plan === true,
@@ -328,6 +330,7 @@ export async function startServer(options: ServerOptions = {}): Promise<RunningS
             maxSteps: config.agent?.maxSteps,
             maxTokens: config.agent?.maxTokens,
             titleModel: runtime.titleModel,
+            compaction: runtime.compaction,
             permission: config.permission,
             autoApprove: body.auto === true || config.autoApprove === true || options.autoApprove === true,
             planMode: body.plan === true,
@@ -343,6 +346,61 @@ export async function startServer(options: ServerOptions = {}): Promise<RunningS
         clearInterval(ping);
       }
       if (!res.writableEnded) res.end();
+      } finally {
+        await runtime.close();
+      }
+    } finally {
+      activeSessions.delete(sessionId);
+    }
+  }
+
+  async function handleCompact(
+    req: http.IncomingMessage,
+    res: http.ServerResponse,
+    sessionId: string,
+  ): Promise<void> {
+    await readJsonBody(req);
+    const session = await store.load(sessionId);
+    if (!session) throw new HttpError(404, `Session not found: ${sessionId}`);
+    if (activeSessions.has(sessionId)) {
+      throw new HttpError(409, "A prompt is already running for this session");
+    }
+    activeSessions.add(sessionId);
+    try {
+      let runtime;
+      try {
+        runtime = await createNodeRuntime({
+          cwd: session.cwd || serverCwd,
+          config,
+          env,
+          modelRef: session.model ?? undefined,
+        });
+      } catch (error) {
+        throw new HttpError(400, errorPayload(error));
+      }
+      try {
+        const controller = new AbortController();
+        res.on("close", () => {
+          if (!res.writableEnded) controller.abort();
+        });
+        const summaryModel = runtime.compaction.model ?? {
+          provider: runtime.provider,
+          model: runtime.model.model,
+        };
+        const result = await compactSession(session, {
+          provider: summaryModel.provider,
+          model: summaryModel.model,
+          keepTokens: runtime.compaction.keepTokens,
+          force: true,
+          signal: controller.signal,
+        });
+        if (result.compacted) await store.save(session);
+        sendJson(res, 200, {
+          session,
+          compacted: result.compacted,
+          removedMessages: result.removedMessages,
+          keptMessages: result.keptMessages,
+        });
       } finally {
         await runtime.close();
       }
@@ -383,7 +441,12 @@ export async function startServer(options: ServerOptions = {}): Promise<RunningS
         cwd: serverCwd,
         defaultModel: detectDefaultModel(config, env) ?? null,
         models: listModelOptions(config, env),
-        features: { web: Boolean(webRoot), streaming: true, mcp: mcpServers },
+        features: {
+          web: Boolean(webRoot),
+          streaming: true,
+          mcp: mcpServers,
+          compaction: true,
+        },
       });
       return;
     }
@@ -453,6 +516,12 @@ export async function startServer(options: ServerOptions = {}): Promise<RunningS
     const promptMatch = /^\/api\/sessions\/([^/]+)\/prompt$/.exec(pathname);
     if (promptMatch && method === "POST") {
       await handlePrompt(req, res, decodeURIComponent(promptMatch[1]!), query);
+      return;
+    }
+
+    const compactMatch = /^\/api\/sessions\/([^/]+)\/compact$/.exec(pathname);
+    if (compactMatch && method === "POST") {
+      await handleCompact(req, res, decodeURIComponent(compactMatch[1]!));
       return;
     }
 

@@ -123,6 +123,30 @@ export async function deleteRemoteSession(
   if (!response.ok) throw new Error(await responseError(response));
 }
 
+export interface RemoteCompactResult {
+  session: Session;
+  compacted: boolean;
+  removedMessages: number;
+  keptMessages: number;
+}
+
+export async function compactRemoteSession(
+  serverUrl: string,
+  token: string,
+  sessionId: string,
+  signal?: AbortSignal,
+): Promise<RemoteCompactResult> {
+  const base = normalizeBase(serverUrl);
+  const response = await fetch(`${base}/api/sessions/${encodeURIComponent(sessionId)}/compact`, {
+    method: "POST",
+    headers: buildHeaders(token, true),
+    body: "{}",
+    signal,
+  });
+  if (!response.ok) throw new Error(await responseError(response));
+  return (await response.json()) as RemoteCompactResult;
+}
+
 export interface RemotePromptOptions {
   serverUrl: string;
   token: string;

@@ -4,7 +4,7 @@ import type { FreeCodeConfig } from "../core/config.ts";
 import type { ResolvedModel } from "../core/config.ts";
 import { resolveModel } from "../core/config.ts";
 import type { InstructionFile, Provider } from "../core/types.ts";
-import type { AgentTitleModel } from "../core/agent.ts";
+import type { AgentCompactionOptions, AgentTitleModel } from "../core/agent.ts";
 import { createProvider } from "../core/provider/index.ts";
 import { ToolRegistry, createCoreToolRegistry } from "../core/tools/registry.ts";
 import { createSubagentTool } from "../core/tools/subagent.ts";
@@ -39,6 +39,8 @@ export interface NodeRuntime extends NodeTooling {
   provider: Provider;
   /** Optional model used for generated session titles (`config.smallModel`). */
   titleModel?: AgentTitleModel;
+  /** Automatic/manual context compaction settings resolved from config. */
+  compaction: AgentCompactionOptions;
   /** Non-fatal MCP connection problems to show to the user. */
   mcpWarnings: string[];
   /** All non-fatal startup warnings (MCP plus optional models). */
@@ -76,6 +78,14 @@ export async function createNodeRuntime(options: {
         warnings.push(`smallModel "${config.smallModel}" unavailable: ${reason}`);
       }
     }
+    const compaction: AgentCompactionOptions = {};
+    if (titleModel) compaction.model = titleModel;
+    if (config.agent?.compactThreshold !== undefined) {
+      compaction.threshold = config.agent.compactThreshold;
+    }
+    if (config.agent?.compactKeepTokens !== undefined) {
+      compaction.keepTokens = config.agent.compactKeepTokens;
+    }
     const instructions = await loadInstructions(cwd, config.instructions ?? [], env);
     const systemPrompt = buildSystemPrompt({
       cwd,
@@ -94,6 +104,7 @@ export async function createNodeRuntime(options: {
         permission: config.permission,
         maxTokens: config.agent?.maxTokens,
         maxSteps: config.agent?.maxSteps,
+        compaction,
       }),
     );
     return {
@@ -105,6 +116,7 @@ export async function createNodeRuntime(options: {
       model,
       provider,
       titleModel,
+      compaction,
       mcpWarnings: mcp.warnings,
       warnings,
       close: mcp.close,

@@ -1,6 +1,6 @@
 /* FreeCode service worker: offline app shell for the browser/PWA client. */
 
-const CACHE_NAME = "freecode-shell-v1";
+const CACHE_NAME = "freecode-shell-v2";
 const APP_SHELL = [
   "./",
   "./index.html",

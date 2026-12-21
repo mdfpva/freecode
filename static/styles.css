@@ -547,6 +547,30 @@ body.sidebar-collapsed .sidebar {
   justify-content: flex-end;
 }
 
+.compact-summary {
+  display: block;
+}
+
+.compact-summary details {
+  padding: 9px 12px;
+  border: 1px dashed var(--border-strong);
+  border-radius: 12px;
+  background: var(--surface);
+  color: var(--text-muted);
+  font-size: 12.5px;
+}
+
+.compact-summary summary {
+  cursor: pointer;
+  font-weight: 650;
+  color: var(--text-muted);
+}
+
+.compact-summary .md {
+  margin-top: 8px;
+  font-size: 13px;
+}
+
 .msg.user .bubble {
   max-width: min(86%, 680px);
   padding: 10px 14px;
@@ -928,6 +952,27 @@ body.sidebar-collapsed .sidebar {
   flex-wrap: wrap;
   gap: 7px;
   margin-bottom: 7px;
+}
+
+.chip.action {
+  height: 27px;
+  background: var(--surface);
+  color: var(--text-muted);
+  cursor: pointer;
+  transition:
+    background 0.15s,
+    border-color 0.15s,
+    color 0.15s;
+}
+
+.chip.action:hover:not(:disabled) {
+  border-color: var(--border-strong);
+  color: var(--text);
+}
+
+.chip.action:disabled {
+  opacity: 0.5;
+  cursor: wait;
 }
 
 .chip.toggle {

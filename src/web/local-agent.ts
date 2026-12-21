@@ -1,5 +1,6 @@
 import type { AgentEvent, PermissionRequest, Provider } from "../core/types.ts";
-import { runAgent, type AgentRunResult } from "../core/agent.ts";
+import { runAgent, type AgentCompactionOptions, type AgentRunResult } from "../core/agent.ts";
+import { compactSession, type CompactionResult } from "../core/compaction.ts";
 import { resolveModel } from "../core/config.ts";
 import { createProvider } from "../core/provider/index.ts";
 import { createCoreToolRegistry } from "../core/tools/registry.ts";
@@ -50,6 +51,21 @@ export async function runLocalAgent(options: LocalRunOptions): Promise<AgentRunR
     hasBash: false,
     browserWorkspace: true,
   });
+  if (!session.cwd) session.cwd = BROWSER_WORKSPACE_CWD;
+  const compaction: AgentCompactionOptions = {};
+  if (config.smallModel) {
+    const titleResolved = resolveModel(config, config.smallModel, {});
+    compaction.model = {
+      provider: createProvider(titleResolved.providerConfig),
+      model: titleResolved.model,
+    };
+  }
+  if (config.agent?.compactThreshold !== undefined) {
+    compaction.threshold = config.agent.compactThreshold;
+  }
+  if (config.agent?.compactKeepTokens !== undefined) {
+    compaction.keepTokens = config.agent.compactKeepTokens;
+  }
   tools.register(
     createSubagentTool({
       provider,
@@ -58,18 +74,10 @@ export async function runLocalAgent(options: LocalRunOptions): Promise<AgentRunR
       tools: () => tools.list(),
       permission: { webfetch: "ask" },
       maxTokens: config.agent?.maxTokens,
+      compaction,
     }),
   );
 
-  if (!session.cwd) session.cwd = BROWSER_WORKSPACE_CWD;
-  let titleModel: { provider: Provider; model: string } | undefined;
-  if (config.smallModel) {
-    const titleResolved = resolveModel(config, config.smallModel, {});
-    titleModel = {
-      provider: createProvider(titleResolved.providerConfig),
-      model: titleResolved.model,
-    };
-  }
   return await runAgent(
     {
       provider,
@@ -83,11 +91,32 @@ export async function runLocalAgent(options: LocalRunOptions): Promise<AgentRunR
       autoApprove: settings.autoApprove,
       planMode: settings.planMode,
       askPermission: options.askPermission,
-      titleModel,
+      titleModel: compaction.model,
+      compaction,
       onEvent: options.onEvent,
       saveSession: options.saveSession,
       signal: options.signal,
     },
     options.prompt,
   );
+}
+
+/** Summarize older turns of a local-mode session in place using the title model or main model. */
+export async function compactLocalSession(options: {
+  settings: WebSettings;
+  session: Session;
+  signal?: AbortSignal;
+}): Promise<CompactionResult> {
+  validateLocalSettings(options.settings);
+  const config = buildLocalConfig(options.settings);
+  const summaryRef = config.smallModel ?? localModelRef(options.settings);
+  const resolved = resolveModel(config, summaryRef, {});
+  const provider = createProvider(resolved.providerConfig);
+  return compactSession(options.session, {
+    provider,
+    model: resolved.model,
+    keepTokens: config.agent?.compactKeepTokens,
+    force: true,
+    signal: options.signal,
+  });
 }

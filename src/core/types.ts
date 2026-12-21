@@ -109,6 +109,7 @@ export interface AgentEventMap {
   "tool-call": { call: ToolCall; summary: string; step: number };
   "permission-denied": { call: ToolCall; summary: string; step: number; reason: string };
   "tool-result": { call: ToolCall; result: ToolResult; step: number };
+  "compaction": { removedMessages: number; keptMessages: number; summary: string };
   "step-finish": { step: number; finishReason?: string; usage?: Usage };
   "error": { message: string };
   "done": { session: Session; finalText: string; stoppedReason: StoppedReason };

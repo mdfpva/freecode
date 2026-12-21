@@ -7,7 +7,7 @@ import type {
   ToolResult,
 } from "../types.ts";
 import type { ToolRegistry } from "./registry.ts";
-import { runAgent } from "../agent.ts";
+import { runAgent, type AgentCompactionOptions } from "../agent.ts";
 import { createSession } from "../session.ts";
 import { requireString } from "./args.ts";
 
@@ -46,6 +46,7 @@ export interface SubagentToolOptions {
   maxTokens?: number;
   maxSteps?: number;
   maxOutputChars?: number;
+  compaction?: AgentCompactionOptions;
 }
 
 function childTools(source: SubagentToolOptions["tools"]): Tool[] {
@@ -115,6 +116,7 @@ export function createSubagentTool(options: SubagentToolOptions): Tool {
           autoApprove: context.autoApprove,
           planMode: context.planMode,
           askPermission: context.askPermission,
+          compaction: options.compaction,
           signal: context.signal,
         },
         prompt,

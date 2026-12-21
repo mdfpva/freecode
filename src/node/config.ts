@@ -117,6 +117,31 @@ function validateConfig(config: unknown, filePath: string): FreeCodeConfig {
   if (record.autoApprove !== undefined && typeof record.autoApprove !== "boolean") {
     throw new Error(`Config file ${filePath}: "autoApprove" must be a boolean`);
   }
+  if (record.agent !== undefined) {
+    if (typeof record.agent !== "object" || record.agent === null || Array.isArray(record.agent)) {
+      throw new Error(`Config file ${filePath}: "agent" must be an object`);
+    }
+    const agent = record.agent as Record<string, unknown>;
+    for (const key of ["maxSteps", "maxTokens", "compactKeepTokens"] as const) {
+      if (agent[key] !== undefined) {
+        const value = agent[key];
+        if (typeof value !== "number" || !Number.isInteger(value) || value < 1) {
+          throw new Error(`Config file ${filePath}: agent.${key} must be a positive integer`);
+        }
+      }
+    }
+    if (agent.compactThreshold !== undefined) {
+      const value = agent.compactThreshold;
+      if (typeof value !== "number" || !Number.isInteger(value) || value < 0) {
+        throw new Error(
+          `Config file ${filePath}: agent.compactThreshold must be a non-negative integer`,
+        );
+      }
+    }
+    if (agent.systemPrompt !== undefined && typeof agent.systemPrompt !== "string") {
+      throw new Error(`Config file ${filePath}: agent.systemPrompt must be a string`);
+    }
+  }
   return config as FreeCodeConfig;
 }
 

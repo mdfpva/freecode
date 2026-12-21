@@ -3,6 +3,7 @@ import type { FreeCodeConfig } from "../core/config.ts";
 import type { AgentEvent, PermissionRequest, Session } from "../core/types.ts";
 import type { SessionStore } from "../core/types.ts";
 import { runAgent } from "../core/agent.ts";
+import { compactSession } from "../core/compaction.ts";
 import { VERSION } from "../version.ts";
 import type { NodeRuntime } from "./runtime.ts";
 import { createNodeRuntime } from "./runtime.ts";
@@ -19,6 +20,7 @@ const HELP_TEXT = `Commands:
   /sessions [query]   List recent saved sessions, optionally filtered by a text query
   /open <id>          Switch to a saved session
   /model [provider/model]  Show or change the model
+  /compact            Summarize older messages to reduce context size
   /auto               Toggle auto-approval of "ask" permissions
   /plan               Toggle read-only plan mode (blocks edit/bash/mcp)
   /clear              Clear the terminal
@@ -214,6 +216,27 @@ export async function runInteractive(options: InteractiveOptions): Promise<numbe
             output.write(`${style.dim("Model set to")} ${style.cyan(currentModelRef)}\n`);
             break;
           }
+          case "/compact": {
+            const summaryModel = runtime.compaction.model ?? {
+              provider: runtime.provider,
+              model: runtime.model.model,
+            };
+            const result = await compactSession(session, {
+              provider: summaryModel.provider,
+              model: summaryModel.model,
+              keepTokens: runtime.compaction.keepTokens,
+              force: true,
+            });
+            if (result.compacted) {
+              await store.save(session);
+              output.write(
+                `${style.dim("Compacted context:")} summarized ${result.removedMessages} earlier messages, kept ${result.keptMessages}.\n`,
+              );
+            } else {
+              output.write(`${style.yellow("Nothing to compact yet.")}\n`);
+            }
+            break;
+          }
           case "/auto":
             autoApprove = !autoApprove;
             output.write(`${style.dim("Auto-approve:")} ${autoApprove ? style.green("on") : style.yellow("off")}\n`);
@@ -272,6 +295,15 @@ export async function runInteractive(options: InteractiveOptions): Promise<numbe
             output.write(`${style.dim("  ✓ " + previewText(event.result.output, 180))}\n`);
           }
           break;
+        case "compaction":
+          if (streamedText) {
+            output.write("\n");
+            streamedText = false;
+          }
+          output.write(
+            `${style.dim(`↺ compacted context: summarized ${event.removedMessages} messages, kept ${event.keptMessages}`)}\n`,
+          );
+          break;
         case "error":
           output.write(`${style.red("Error:")} ${event.message}\n`);
           break;
@@ -300,6 +332,7 @@ export async function runInteractive(options: InteractiveOptions): Promise<numbe
           planMode,
           askPermission,
           titleModel: runtime.titleModel,
+          compaction: runtime.compaction,
           onEvent,
           saveSession: (updated) => store.save(updated),
           signal: controller.signal,
