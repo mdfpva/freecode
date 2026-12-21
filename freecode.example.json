@@ -41,6 +41,8 @@
   "agent": {
     "maxSteps": 24,
     "maxTokens": 8192,
+    "compactThreshold": 50000,
+    "compactKeepTokens": 4000,
     "systemPrompt": "Prefer small, focused changes. Run the relevant tests before finishing."
   },
   "autoApprove": false,

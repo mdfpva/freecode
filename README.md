@@ -8,6 +8,7 @@ A free, open-source (AGPL-3.0), OpenCode-like AI coding agent that runs in the t
 - **Real coding tools** — `read`, `write`, `edit`, `glob`, `grep`, `webfetch`, and `bash` (Node only), with allow/ask/deny permissions, plan mode, and abortable runs.
 - **MCP servers** — connect local (stdio) and remote (Streamable HTTP) Model Context Protocol servers and expose their tools to the agent.
 - **Subagents** — the `task` tool delegates focused, self-contained work to a nested agent loop with fresh context.
+- **Context compaction** — long sessions automatically summarize older turns (using `smallModel` when configured) and keep recent turns verbatim; compact manually from the CLI, REPL, API, or web UI.
 - **Sessions that persist** — stored on disk in Node, in the API server, or in `localStorage` in the browser; set `smallModel` for concise generated titles, and search sessions by title or message content from the CLI, API, and web sidebar.
 
 > FreeCode is an independent implementation written from scratch. OpenCode and other coding agents are used only as behavioral references.
@@ -60,7 +61,7 @@ freecode run --model deepseek/deepseek-chat "explain src/core/agent.ts"
 freecode                              Start an interactive session
 freecode "prompt"                     Run a one-shot prompt
 freecode run [options] [prompt...]    Run one-shot (reads stdin if piped)
-freecode sessions [list|search|show|delete]  Manage saved sessions
+freecode sessions [list|search|show|compact|delete]  Manage saved sessions
 freecode models [--json]              List models and provider readiness
 freecode config [path|--json]         Show effective config (secrets redacted)
 freecode serve [options]              Start HTTP API + mobile-friendly web UI/PWA
@@ -82,7 +83,7 @@ Options:
 
 Serve options: `--host <host>` (default `127.0.0.1`), `--port <port>` (default `4096`), `--cors`, `--token <token>`.
 
-In `--json` mode, `freecode run` prints one `AgentEvent` JSON object per line: `user-message`, `step-start`, `text-delta`, `assistant-message`, `tool-call`, `tool-result`, `permission-denied`, `step-finish`, `error`, `done`. Prompts can also be piped through stdin:
+In `--json` mode, `freecode run` prints one `AgentEvent` JSON object per line: `user-message`, `step-start`, `text-delta`, `assistant-message`, `tool-call`, `tool-result`, `permission-denied`, `compaction`, `step-finish`, `error`, `done`. Prompts can also be piped through stdin:
 
 ```bash
 echo "summarize README.md" | freecode run --model mock/echo --json
@@ -92,7 +93,7 @@ echo "summarize README.md" | freecode run --model mock/echo --json
 
 The default TTY mode supports multi-line input (end a line with `\`), `Ctrl+C` to abort a running response (press again at the prompt to exit), and these slash commands:
 
-`/help`, `/new`, `/sessions [query]`, `/open <id>`, `/model [provider/model]`, `/auto`, `/plan`, `/clear`, `/pwd`, `/exit`, `/quit`.
+`/help`, `/new`, `/sessions [query]`, `/open <id>`, `/model [provider/model]`, `/compact`, `/auto`, `/plan`, `/clear`, `/pwd`, `/exit`, `/quit`.
 
 ### Searching sessions
 
@@ -142,18 +143,20 @@ See [`freecode.example.json`](./freecode.example.json) for a complete example. S
 | Field | Description |
 | --- | --- |
 | `model` | Default model ref (`provider/model`) |
-| `smallModel` | Optional model ref (`provider/model`) used to generate concise titles for new sessions (see [Automatic session titles](#automatic-session-titles)) |
+| `smallModel` | Optional model ref (`provider/model`) used to generate concise titles for new sessions and compaction summaries (see [Automatic session titles](#automatic-session-titles) and [Context compaction](#context-compaction)) |
 | `provider` | Map of provider id → `{ type, baseURL, apiKey, apiKeyEnv, headers, models, defaultModel, enabled }` |
 | `permission` | Map of permission kind or tool name → `"allow" \| "ask" \| "deny"` |
 | `instructions` | Extra instruction files or glob patterns to include in the system prompt |
 | `agent.maxSteps` | Maximum agent loop steps (default 40 in CLI/server; browser local mode uses 24) |
 | `agent.maxTokens` | `max_tokens` sent to providers |
+| `agent.compactThreshold` | Estimated prompt-token threshold for automatic context compaction (default `50000`; `0` disables automatic compaction) |
+| `agent.compactKeepTokens` | Estimated tokens of recent conversation kept verbatim after compaction (default `4000`, capped at half the threshold) |
 | `agent.systemPrompt` | Extra system prompt text appended to the built-in prompt |
 | `autoApprove` | Auto-approve `ask` permissions (same as `--auto` / `FREECODE_AUTO=1`) |
 | `mcp` | Map of MCP server name → `{ type, command, args, env, url, headers, enabled }` (see [MCP servers](#mcp-servers)) |
 | `server` | `{ host, port, cors, token }` defaults for `freecode serve` |
 
-`smallModel` normally points at a faster/cheaper model (for example `anthropic/claude-3-5-haiku-20241022` or `openai/gpt-4.1-mini`). If it is misconfigured (unknown provider or missing API key), FreeCode prints a warning and falls back to the prompt-derived title.
+`smallModel` normally points at a faster/cheaper model (for example `anthropic/claude-3-5-haiku-20241022` or `openai/gpt-4.1-mini`). If it is misconfigured (unknown provider or missing API key), FreeCode prints a warning and falls back to the prompt-derived session title and the session's main model for compaction summaries.
 
 **Environment variables:** `ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, `OPENROUTER_API_KEY`, `DEEPSEEK_API_KEY`, `GROQ_API_KEY`, `MISTRAL_API_KEY`, `XAI_API_KEY`, `OLLAMA_API_KEY`, `OLLAMA_HOST`, `FREECODE_MODEL`, `FREECODE_AUTO`, `FREECODE_CONFIG`, `FREECODE_CONFIG_DIR`, `FREECODE_DATA_DIR`, `FREECODE_SERVER_TOKEN`, `FREECODE_HOST`, `FREECODE_PORT`, `FREECODE_CORS`, `FREECODE_SHELL`.
 
@@ -168,6 +171,12 @@ See [`freecode.example.json`](./freecode.example.json) for a complete example. S
 ### Automatic session titles
 
 New sessions start with a title derived from the first prompt. When `smallModel` is configured, FreeCode also asks that model (with no tools and a 64-token cap) for a concise title of at most 6 words after the first run, then saves it before emitting the final `done` event — so CLI output, the server API, and the web UI's session list all see the generated title. The request has a 10 s timeout; failures, timeouts, and aborts leave the derived title in place and never fail the run. Explicit titles (for example `POST /api/sessions` with `title`) are never overwritten, and follow-up prompts in an existing session never regenerate the title. Browser local mode exposes the same feature as **Title model** in Settings (a model ID on the same configured provider).
+
+### Context compaction
+
+Before each provider step, FreeCode roughly estimates the prompt size (characters ÷ 4 for the system prompt, messages, tool arguments, and tool schemas). When the estimate exceeds `agent.compactThreshold` (default `50000` tokens; set `0` to disable automatic compaction), it summarizes older whole user turns into a single `[Conversation summary]` message and keeps recent turns verbatim within `agent.compactKeepTokens` (default `4000`, always capped at half the threshold). Compaction only splits at user-turn boundaries — the latest user turn and its tool-call/tool-result pairs are kept intact. The summary request uses `smallModel` when configured (otherwise the session's model), has no tools, caps output at 1200 tokens, and has a 30 s timeout. If summarizing fails, times out, or is aborted, the history is left untouched and the run continues (or stops on abort) without failing because of compaction. Successful automatic compaction saves the session first and emits a `compaction` event (`removedMessages`, `keptMessages`, `summary`).
+
+Manual compaction is available in interactive mode with `/compact`, from the CLI with `freecode sessions compact <id>` (add `--json` for machine-readable output), through `POST /api/sessions/:id/compact`, and in the web UI with the **Compact context** button in the composer. Manual compaction always summarizes at least the oldest real user turn, even when the whole conversation still fits within the keep budget; sessions with only one user turn have nothing older to summarize. In the web UI, summaries are shown as a collapsible **Conversation summary** block and older messages are replaced on the next render/load.
 
 ## Tools and permissions
 
@@ -236,9 +245,9 @@ Open the printed URL in a browser. The app is a mobile-first PWA with an install
 Two workspace modes:
 
 - **Remote server** — connects to a `freecode serve` instance and uses its tools, including `bash`, in the server's workspace. When the page is served by a FreeCode server, the first run auto-detects and connects to it. Set a token in Settings if the server requires one, or open `/?server=http://host:4096&token=secret`. Ask-permission tools are denied unless **Auto-approve** is enabled (there is no interactive approval prompt in remote mode).
-- **Local browser** — the agent runs entirely in the browser against a private virtual workspace stored in `localStorage` (`freecode.workspace.v1`). File tools (`read`, `write`, `edit`, `glob`, `grep`) and `webfetch` work; `bash` is unavailable. Provider requests go directly from the browser to the provider, so the provider must allow CORS requests (Ollama: set `OLLAMA_ORIGINS=*`; OpenAI-compatible local servers such as LM Studio/vLLM usually support CORS). With the bundled `mock/echo` provider this works fully offline. Set **Title model** in Settings to generate session titles with a smaller model on the same provider.
+- **Local browser** — the agent runs entirely in the browser against a private virtual workspace stored in `localStorage` (`freecode.workspace.v1`). File tools (`read`, `write`, `edit`, `glob`, `grep`) and `webfetch` work; `bash` is unavailable. Provider requests go directly from the browser to the provider, so the provider must allow CORS requests (Ollama: set `OLLAMA_ORIGINS=*`; OpenAI-compatible local servers such as LM Studio/vLLM usually support CORS). With the bundled `mock/echo` provider this works fully offline. Set **Title model** in Settings to generate session titles (and compaction summaries) with a smaller model on the same provider.
 
-URL parameters: `?mode=local` or `?mode=remote` force a mode, and `?server=<url>&token=<token>` pre-configures a remote connection. The sidebar search box filters sessions from the local store or the remote server; clearing it restores the full list. Settings, API keys, sessions (`freecode.session.*`), and the virtual workspace are stored only in the browser's `localStorage`; **Settings → Clear local data** erases them. Local mode is limited by the browser's `localStorage` quota (a few MB), so it is best for small projects and experiments.
+URL parameters: `?mode=local` or `?mode=remote` force a mode, and `?server=<url>&token=<token>` pre-configures a remote connection. The sidebar search box filters sessions from the local store or the remote server; clearing it restores the full list. The **Compact context** button in the composer summarizes older turns for the active session in either mode (local sessions are saved in `localStorage`; remote sessions are compacted through the server API). Settings, API keys, sessions (`freecode.session.*`), and the virtual workspace are stored only in the browser's `localStorage`; **Settings → Clear local data** erases them. Local mode is limited by the browser's `localStorage` quota (a few MB), so it is best for small projects and experiments.
 
 **Installing as an app.** On Android/Chrome, iOS/Safari, and desktop Chrome/Edge, use the browser's *Install app* / *Add to Home Screen* action. Service workers and installability require a secure context: `http://localhost` and `http://127.0.0.1` are treated as secure, but a LAN address such as `http://192.168.1.10:4096` is not. To use the PWA over a LAN or the internet, put the server behind HTTPS (for example a Caddy or nginx reverse proxy with a TLS certificate) and forward to `127.0.0.1:4096`. In plain HTTP on a LAN the web UI still works in the browser tab; it just cannot register the service worker.
 
@@ -249,7 +258,7 @@ All endpoints except `/health` and the static web app require `Authorization: Be
 | Method & path | Description |
 | --- | --- |
 | `GET /health` | Unauthenticated health check `{ status, name, version }` |
-| `GET /api/info` | Server name/version, workspace `cwd`, default model, model options, `features` (`web`, `streaming`, `mcp` enabled server count) |
+| `GET /api/info` | Server name/version, workspace `cwd`, default model, model options, `features` (`web`, `streaming`, `compaction`, `mcp` enabled server count) |
 | `GET /api/models` | Model options with availability and default marker |
 | `GET /api/tools` | Tool definitions exposed to the model (including `task` and connected MCP tools) |
 | `GET /api/sessions[?cwd=...&q=...]` | Session summaries (newest first); `cwd` filters by workspace, `q` searches metadata and message/tool contents |
@@ -257,6 +266,7 @@ All endpoints except `/health` and the static web app require `Authorization: Be
 | `GET /api/sessions/:id` | Load a full session |
 | `DELETE /api/sessions/:id` | Delete a session |
 | `POST /api/sessions/:id/prompt` | Run the agent: `{ prompt, model?, auto?, plan?, stream? }` |
+| `POST /api/sessions/:id/compact` | Summarize older turns in a saved session and persist the result (returns `{ session, compacted, removedMessages, keptMessages }`; `409` while a prompt is running) |
 
 `POST .../prompt` streams Server-Sent Events by default (`event: <type>` + `data: <AgentEvent JSON>`), with `?stream=false` or `"stream": false` returning `{ session, finalText, stoppedReason }` instead. Only one prompt may run per session at a time (a concurrent request returns `409`); aborting the HTTP request aborts the agent run. `--cors` adds permissive CORS headers (`*`) for browser clients on other origins; combine it with `--token` on untrusted networks.
 
@@ -293,7 +303,7 @@ npm install              # install dev dependencies
 npm run dev -- --model mock/echo "hi"   # run the CLI directly from TypeScript sources
 npm run typecheck        # npx tsc --noEmit (src + test)
 npm run build            # tsc -p tsconfig.build.json + esbuild web bundle into dist/web
-npm test                 # node --test on test/*.test.ts (126 tests)
+npm test                 # node --test on test/*.test.ts (137 tests)
 npm run test:coverage    # Node's built-in coverage reporter
 npm run smoke:web        # headless Chrome end-to-end check of the web UI/PWA
 ```
@@ -305,7 +315,7 @@ node --test --test-reporter=spec test/agent.test.ts
 node --test --test-name-pattern="prints version" test/cli.test.ts
 ```
 
-`npm run smoke:web` requires `npm run build` first and a local Chrome/Chromium (auto-detected; set `CHROME_PATH` to override). It starts a real `freecode serve` process, drives headless Chrome over the DevTools Protocol (no Playwright/Puppeteer dependency), and exercises remote auto-detection, streaming prompts, session replay, local browser mode, the virtual file editor, settings validation, a custom OpenAI-compatible provider, aborting a stalled stream, mode switching mid-run, and mobile layouts at 390 px and 320 px. Screenshots are written to `<tmp>/freecode-smoke-shots` (override with `SMOKE_SHOTS`).
+`npm run smoke:web` requires `npm run build` first and a local Chrome/Chromium (auto-detected; set `CHROME_PATH` to override). It starts a real `freecode serve` process, drives headless Chrome over the DevTools Protocol (no Playwright/Puppeteer dependency), and exercises remote auto-detection, streaming prompts, session replay, local browser mode, manual context compaction, the virtual file editor, settings validation, a custom OpenAI-compatible provider, aborting a stalled stream, mode switching mid-run, and mobile layouts at 390 px and 320 px. Screenshots are written to `<tmp>/freecode-smoke-shots` (override with `SMOKE_SHOTS`).
 
 Source layout:
 
@@ -320,7 +330,6 @@ test/          Node test runner suites (unit, HTTP/SSE server e2e, CLI subproces
 
 ### Not yet implemented
 
-- Context compaction: long sessions are never automatically summarized or compacted (`smallModel` is only used for session titles).
 - LSP diagnostics, image/multimodal input, and provider-side model discovery (`freecode models` uses built-in presets plus configured `models`/`defaultModel`).
 - MCP resources/prompts and server-initiated requests (sampling, roots, elicitation) — only MCP tools are supported, and incoming server requests are declined.
 - Native iOS/Android apps — mobile support is the PWA (local browser mode) plus the Node CLI/server on Android via Termux.
