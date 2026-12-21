@@ -1,0 +1,631 @@
+import path from "node:path";
+import process from "node:process";
+import type { FreeCodeConfig } from "../core/config.ts";
+import { detectDefaultModel, redactConfig } from "../core/config.ts";
+import type { AgentEvent, Session } from "../core/types.ts";
+import { createSession } from "../core/session.ts";
+import { runAgent } from "../core/agent.ts";
+import { NAME, VERSION } from "../version.ts";
+import {
+  createStyle,
+  formatTimestamp,
+  isColorEnabled,
+  previewText,
+} from "./ui.ts";
+import { loadConfig } from "./config.ts";
+import { FileSessionStore } from "./session-store.ts";
+import { getConfigDir, getDataDir, getSessionsDir } from "./paths.ts";
+import { createNodeRuntime } from "./runtime.ts";
+import type { NodeRuntime } from "./runtime.ts";
+import { listModelOptions } from "./models.ts";
+import { runInteractive } from "./interactive.ts";
+import { startServer } from "./server.ts";
+
+const COMMANDS = new Set([
+  "run",
+  "serve",
+  "sessions",
+  "models",
+  "config",
+  "version",
+  "help",
+]);
+
+const HELP_TEXT = `FreeCode ${VERSION} — free, AGPL-licensed AI coding agent
+
+Usage:
+  freecode                              Start an interactive session
+  freecode "prompt"                     Run a one-shot prompt
+  freecode run [options] [prompt...]    Run one-shot (reads stdin if piped)
+  freecode sessions [list|show|delete]  Manage saved sessions
+  freecode models [--json]              List models and provider readiness
+  freecode config [path|--json]         Show effective config (secrets redacted)
+  freecode serve [options]              Start HTTP API + mobile-friendly web UI/PWA
+  freecode version                      Show version
+
+Options:
+  -m, --model <provider/model>   Model to use (for example anthropic/claude-sonnet-4-5-20250929)
+  -s, --session <id>             Continue or create a session with this id
+  -c, --continue                 Continue the latest session for this directory
+      --auto                     Auto-approve "ask" permissions (deny rules still apply)
+      --plan                     Read-only plan mode (blocks edit, bash, mcp)
+      --json                     Machine-readable output (NDJSON for run)
+      --config <path>            Use a specific config file
+  -h, --help                     Show this help
+  -v, --version                  Show version
+
+Serve options:
+      --host <host>              Bind host (default 127.0.0.1; 0.0.0.0 for LAN)
+      --port <port>              Port (default 4096)
+      --cors                     Allow cross-origin browser clients
+      --token <token>            Require Authorization: Bearer <token>
+
+Environment:
+  ANTHROPIC_API_KEY, OPENAI_API_KEY, OPENROUTER_API_KEY, DEEPSEEK_API_KEY,
+  GROQ_API_KEY, MISTRAL_API_KEY, XAI_API_KEY, OLLAMA_HOST, FREECODE_MODEL,
+  FREECODE_AUTO, FREECODE_CONFIG, FREECODE_CONFIG_DIR, FREECODE_DATA_DIR
+
+Examples:
+  freecode run --model mock/echo "hello"     # offline demo, no API key needed
+  freecode run --auto "add tests for the parser"
+  freecode serve --host 0.0.0.0 --port 4096  # open the web UI from a phone/tablet
+`;
+
+interface ParsedArgs {
+  command?: string;
+  positionals: string[];
+  model?: string;
+  sessionId?: string;
+  continueSession: boolean;
+  auto?: boolean;
+  plan: boolean;
+  json: boolean;
+  configPath?: string;
+  host?: string;
+  port?: number;
+  cors?: boolean;
+  token?: string;
+  help: boolean;
+  version: boolean;
+}
+
+function parseArgs(argv: string[]): ParsedArgs {
+  const parsed: ParsedArgs = {
+    positionals: [],
+    continueSession: false,
+    plan: false,
+    json: false,
+    help: false,
+    version: false,
+  };
+  let stopFlags = false;
+  for (let i = 0; i < argv.length; i++) {
+    const token = argv[i]!;
+    if (!stopFlags && token === "--") {
+      stopFlags = true;
+      continue;
+    }
+    if (!stopFlags && token.startsWith("-") && token !== "-") {
+      let flag = token;
+      let inlineValue: string | undefined;
+      if (token.startsWith("--")) {
+        const eq = token.indexOf("=");
+        if (eq !== -1) {
+          flag = token.slice(0, eq);
+          inlineValue = token.slice(eq + 1);
+        }
+      }
+      const takeValue = (): string => {
+        if (inlineValue !== undefined) return inlineValue;
+        const next = argv[++i];
+        if (next === undefined) throw new Error(`Option ${flag} requires a value`);
+        return next;
+      };
+      switch (flag) {
+        case "-m":
+        case "--model":
+          parsed.model = takeValue();
+          break;
+        case "-s":
+        case "--session":
+          parsed.sessionId = takeValue();
+          break;
+        case "-c":
+        case "--continue":
+          parsed.continueSession = true;
+          break;
+        case "--auto":
+          parsed.auto = true;
+          break;
+        case "--plan":
+          parsed.plan = true;
+          break;
+        case "--json":
+          parsed.json = true;
+          break;
+        case "--config":
+          parsed.configPath = takeValue();
+          break;
+        case "--host":
+          parsed.host = takeValue();
+          break;
+        case "--port": {
+          const raw = takeValue();
+          const port = Number(raw);
+          if (!Number.isInteger(port) || port < 0 || port > 65535) {
+            throw new Error("--port must be an integer between 0 and 65535");
+          }
+          parsed.port = port;
+          break;
+        }
+        case "--cors":
+          parsed.cors = true;
+          break;
+        case "--token":
+          parsed.token = takeValue();
+          break;
+        case "-h":
+        case "--help":
+          parsed.help = true;
+          break;
+        case "-v":
+        case "--version":
+          parsed.version = true;
+          break;
+        default:
+          throw new Error(`Unknown option: ${flag}`);
+      }
+      continue;
+    }
+    if (!parsed.command && COMMANDS.has(token)) {
+      parsed.command = token;
+    } else {
+      parsed.positionals.push(token);
+    }
+  }
+  return parsed;
+}
+
+function envTruthy(value: string | undefined): boolean {
+  return value !== undefined && ["1", "true", "yes", "on"].includes(value.toLowerCase());
+}
+
+async function readStdin(): Promise<string> {
+  const chunks: Buffer[] = [];
+  for await (const chunk of process.stdin) {
+    chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk));
+  }
+  return Buffer.concat(chunks).toString("utf8").trim();
+}
+
+function errorText(error: unknown): string {
+  return error instanceof Error ? error.message : String(error);
+}
+
+function buildRunEventPrinter(options: {
+  json: boolean;
+  style: ReturnType<typeof createStyle>;
+}): { onEvent: (event: AgentEvent) => void; finish: () => void } {
+  const { json, style } = options;
+  let wroteText = false;
+  let lastCharWasNewline = true;
+
+  function onEvent(event: AgentEvent): void {
+    if (json) {
+      process.stdout.write(`${JSON.stringify(event)}\n`);
+      return;
+    }
+    switch (event.type) {
+      case "text-delta":
+        process.stdout.write(event.text);
+        wroteText = true;
+        lastCharWasNewline = event.text.endsWith("\n");
+        break;
+      case "tool-call":
+        process.stderr.write(
+          `${style.dim("⚙")} ${style.cyan(event.call.name)} ${style.dim(event.summary)}\n`,
+        );
+        break;
+      case "permission-denied":
+        process.stderr.write(`${style.red("✗ permission denied:")} ${event.reason}\n`);
+        break;
+      case "tool-result":
+        if (event.result.isError) {
+          process.stderr.write(`${style.red("  ✗ " + previewText(event.result.output, 300))}\n`);
+        } else {
+          process.stderr.write(`${style.dim("  ✓ " + previewText(event.result.output, 200))}\n`);
+        }
+        break;
+      case "error":
+        process.stderr.write(`${style.red("Error:")} ${event.message}\n`);
+        break;
+      case "done":
+        if (event.stoppedReason === "max_steps") {
+          process.stderr.write(style.yellow("Stopped: reached the configured max steps.\n"));
+        }
+        break;
+      default:
+        break;
+    }
+  }
+
+  function finish(): void {
+    if (!json && wroteText && !lastCharWasNewline) process.stdout.write("\n");
+  }
+
+  return { onEvent, finish };
+}
+
+async function resolveExistingSession(
+  store: FileSessionStore,
+  options: ParsedArgs,
+  cwd: string,
+): Promise<Session | null> {
+  if (options.sessionId) {
+    const existing = await store.load(options.sessionId);
+    if (existing) return existing;
+    const session = createSession({
+      cwd,
+      id: options.sessionId,
+      model: options.model,
+    });
+    await store.save(session);
+    return session;
+  }
+  if (options.continueSession) {
+    const latest = (await store.latest(cwd)) ?? (await store.latest());
+    if (latest) return latest;
+  }
+  return null;
+}
+
+async function commandRun(
+  parsed: ParsedArgs,
+  loaded: Awaited<ReturnType<typeof loadConfig>>,
+  env: Record<string, string | undefined>,
+): Promise<number> {
+  const cwd = process.cwd();
+  let prompt = parsed.positionals.join(" ").trim();
+  if (!prompt) {
+    if (!process.stdin.isTTY) {
+      prompt = await readStdin();
+    }
+  }
+  if (!prompt) throw new Error('No prompt provided. Usage: freecode run "your prompt"');
+
+  const store = new FileSessionStore(getSessionsDir(env));
+  const existing = await resolveExistingSession(store, parsed, cwd);
+  const modelRef = parsed.model ?? existing?.model ?? undefined;
+  const runtime = await createNodeRuntime({
+    cwd: existing?.cwd ?? cwd,
+    config: loaded.config,
+    env,
+    modelRef,
+  });
+  let session = existing;
+  if (!session) {
+    session = await store.create({ cwd, model: runtime.model.ref });
+  }
+
+  const autoApprove =
+    parsed.auto === true || loaded.config.autoApprove === true || envTruthy(env.FREECODE_AUTO);
+  const style = createStyle(isColorEnabled(process.stderr));
+  const printer = buildRunEventPrinter({ json: parsed.json, style });
+
+  try {
+    await runAgent(
+      {
+        provider: runtime.provider,
+        model: runtime.model.ref,
+        systemPrompt: runtime.systemPrompt,
+        tools: runtime.tools,
+        session,
+        maxSteps: loaded.config.agent?.maxSteps,
+        maxTokens: loaded.config.agent?.maxTokens,
+        permission: loaded.config.permission,
+        autoApprove,
+        planMode: parsed.plan,
+        onEvent: printer.onEvent,
+        saveSession: (updated) => store.save(updated),
+      },
+      prompt,
+    );
+  } catch (error) {
+    if (!parsed.json) {
+      // The agent already emitted an error event; return a failing exit code.
+    }
+    return 1;
+  } finally {
+    printer.finish();
+  }
+  return 0;
+}
+
+async function commandInteractive(
+  parsed: ParsedArgs,
+  loaded: Awaited<ReturnType<typeof loadConfig>>,
+  env: Record<string, string | undefined>,
+): Promise<number> {
+  const cwd = process.cwd();
+  const store = new FileSessionStore(getSessionsDir(env));
+  const existing = await resolveExistingSession(store, parsed, cwd);
+
+  let modelRef = parsed.model ?? existing?.model ?? detectDefaultModel(loaded.config, env);
+  let fallbackNotice = false;
+  if (!modelRef) {
+    modelRef = "mock/echo";
+    fallbackNotice = true;
+  }
+
+  let runtime: NodeRuntime;
+  try {
+    runtime = await createNodeRuntime({
+      cwd: existing?.cwd ?? cwd,
+      config: loaded.config,
+      env,
+      modelRef,
+    });
+  } catch (error) {
+    process.stderr.write(`Error: ${errorText(error)}\n`);
+    return 1;
+  }
+
+  let session = existing;
+  if (!session) {
+    session = await store.create({ cwd, model: runtime.model.ref });
+  }
+
+  const style = createStyle(isColorEnabled(process.stdout));
+  const autoApprove =
+    parsed.auto === true || loaded.config.autoApprove === true || envTruthy(env.FREECODE_AUTO);
+  return await runInteractive({
+    cwd: session.cwd,
+    config: loaded.config,
+    env,
+    store,
+    session,
+    runtime,
+    fallbackNotice,
+    autoApprove,
+    planMode: parsed.plan,
+    style,
+  });
+}
+
+async function commandServe(
+  parsed: ParsedArgs,
+  loaded: Awaited<ReturnType<typeof loadConfig>>,
+  env: Record<string, string | undefined>,
+): Promise<number> {
+  const running = await startServer({
+    cwd: process.cwd(),
+    config: loaded.config,
+    env,
+    host: parsed.host,
+    port: parsed.port,
+    cors: parsed.cors,
+    token: parsed.token,
+  });
+  process.stdout.write(
+    `${createStyle(isColorEnabled(process.stdout)).bold(`${NAME} server v${VERSION}`)} listening on ${running.url}\n` +
+      `  Web UI (desktop / Android / iOS PWA): ${running.url}/\n` +
+      `  API: ${running.url}/api\n` +
+      `  Health: ${running.url}/health\n` +
+      (running.host === "0.0.0.0" || running.host === "::"
+        ? "  Bound to all interfaces — set --token or FREECODE_SERVER_TOKEN on untrusted networks.\n"
+        : ""),
+  );
+  await new Promise<void>((resolve) => {
+    const stop = (): void => resolve();
+    process.once("SIGINT", stop);
+    process.once("SIGTERM", stop);
+  });
+  await running.close();
+  return 0;
+}
+
+async function commandSessions(
+  parsed: ParsedArgs,
+  env: Record<string, string | undefined>,
+): Promise<number> {
+  const store = new FileSessionStore(getSessionsDir(env));
+  const subcommand = parsed.positionals[0] ?? "list";
+  const idArg = parsed.positionals[1];
+
+  if (subcommand === "list") {
+    const summaries = await store.list();
+    if (parsed.json) {
+      process.stdout.write(`${JSON.stringify({ sessions: summaries }, null, 2)}\n`);
+      return 0;
+    }
+    if (summaries.length === 0) {
+      process.stdout.write("No sessions found.\n");
+      return 0;
+    }
+    for (const summary of summaries) {
+      process.stdout.write(
+        `${summary.id}  ${formatTimestamp(summary.updatedAt)}  ${summary.messageCount.toString().padStart(3)} msgs  ${summary.title}\n`,
+      );
+    }
+    return 0;
+  }
+
+  if (subcommand === "show") {
+    if (!idArg) throw new Error("Usage: freecode sessions show <id>");
+    const session = await store.load(idArg);
+    if (!session) {
+      process.stderr.write(`Session not found: ${idArg}\n`);
+      return 1;
+    }
+    if (parsed.json) {
+      process.stdout.write(`${JSON.stringify(session, null, 2)}\n`);
+      return 0;
+    }
+    process.stdout.write(`${session.id} — ${session.title}\n`);
+    process.stdout.write(`cwd: ${session.cwd}\n`);
+    process.stdout.write(`model: ${session.model ?? "(unset)"}\n`);
+    process.stdout.write(`created: ${session.createdAt}  updated: ${session.updatedAt}\n`);
+    process.stdout.write(`messages: ${session.messages.length}\n---\n`);
+    for (const message of session.messages) {
+      if (message.role === "user") {
+        process.stdout.write(`\n[user]\n${message.content}\n`);
+      } else if (message.role === "assistant") {
+        process.stdout.write(`\n[assistant]\n${message.content || "(no text)"}\n`);
+        for (const call of message.toolCalls ?? []) {
+          process.stdout.write(`  -> ${call.name} ${previewText(call.arguments, 200)}\n`);
+        }
+      } else {
+        const errorLabel = message.isError ? " (error)" : "";
+        process.stdout.write(
+          `\n[tool ${message.toolName ?? "unknown"}${errorLabel}]\n${previewText(message.content, 2000)}\n`,
+        );
+      }
+    }
+    return 0;
+  }
+
+  if (subcommand === "delete" || subcommand === "rm") {
+    if (!idArg) throw new Error("Usage: freecode sessions delete <id>");
+    const deleted = await store.delete(idArg);
+    if (!deleted) {
+      process.stderr.write(`Session not found: ${idArg}\n`);
+      return 1;
+    }
+    process.stdout.write(`Deleted session ${idArg}.\n`);
+    return 0;
+  }
+
+  throw new Error(`Unknown sessions subcommand: ${subcommand}. Use list, show, or delete.`);
+}
+
+function commandModels(
+  parsed: ParsedArgs,
+  loaded: Awaited<ReturnType<typeof loadConfig>>,
+  env: Record<string, string | undefined>,
+): number {
+  const optionsList = listModelOptions(loaded.config, env);
+  if (parsed.json) {
+    process.stdout.write(`${JSON.stringify({ models: optionsList }, null, 2)}\n`);
+    return 0;
+  }
+  if (optionsList.length === 0) {
+    process.stdout.write("No models available.\n");
+    return 0;
+  }
+  for (const option of optionsList) {
+    const marker = option.isDefault ? "*" : " ";
+    const status = option.available
+      ? "ready"
+      : option.apiKeyEnv
+        ? `needs ${option.apiKeyEnv}`
+        : "not configured";
+    process.stdout.write(
+      `${marker} ${option.ref.padEnd(52)} [${status}]${option.source === "custom" ? " (custom)" : ""}\n`,
+    );
+  }
+  process.stdout.write("\n* = default model. Any model ID accepted by the provider works with --model provider/model.\n");
+  return 0;
+}
+
+function commandConfig(
+  parsed: ParsedArgs,
+  loaded: Awaited<ReturnType<typeof loadConfig>>,
+  env: Record<string, string | undefined>,
+): number {
+  const redacted = redactConfig(loaded.config);
+  if (parsed.positionals[0] === "path" && !parsed.json) {
+    process.stdout.write(`config dir: ${getConfigDir(env)}\n`);
+    process.stdout.write(`global config: ${loaded.globalPath}\n`);
+    process.stdout.write(`project config: ${loaded.projectPath ?? "(none)"}\n`);
+    process.stdout.write(`data dir: ${getDataDir(env)}\n`);
+    return 0;
+  }
+  if (parsed.json) {
+    process.stdout.write(`${JSON.stringify(redacted, null, 2)}\n`);
+    return 0;
+  }
+  process.stdout.write("Config files:\n");
+  if (loaded.sources.length === 0) process.stdout.write("  (none; using defaults)\n");
+  for (const source of loaded.sources) process.stdout.write(`  ${source}\n`);
+  process.stdout.write(`Data dir: ${loaded.dataDir}\n`);
+  process.stdout.write(`${JSON.stringify(redacted, null, 2)}\n`);
+  return 0;
+}
+
+export async function main(argv: string[] = process.argv.slice(2)): Promise<number> {
+  let parsed: ParsedArgs;
+  try {
+    parsed = parseArgs(argv);
+  } catch (error) {
+    process.stderr.write(`Error: ${errorText(error)}\nRun "freecode --help" for usage.\n`);
+    return 1;
+  }
+
+  if (parsed.version || parsed.command === "version") {
+    process.stdout.write(`${NAME} ${VERSION}\n`);
+    return 0;
+  }
+  if (parsed.help || parsed.command === "help") {
+    process.stdout.write(HELP_TEXT);
+    return 0;
+  }
+
+  if (!parsed.command) {
+    if (parsed.positionals.length > 0) parsed.command = "run";
+    else if (!process.stdin.isTTY) parsed.command = "run";
+    else parsed.command = "interactive";
+  }
+
+  const env = process.env;
+  try {
+    if (parsed.command === "run") {
+      const loaded = await loadConfig({
+        cwd: process.cwd(),
+        configPath: parsed.configPath,
+        env,
+      });
+      return await commandRun(parsed, loaded, env);
+    }
+    if (parsed.command === "interactive") {
+      const loaded = await loadConfig({
+        cwd: process.cwd(),
+        configPath: parsed.configPath,
+        env,
+      });
+      return await commandInteractive(parsed, loaded, env);
+    }
+    if (parsed.command === "serve") {
+      const loaded = await loadConfig({
+        cwd: process.cwd(),
+        configPath: parsed.configPath,
+        env,
+      });
+      return await commandServe(parsed, loaded, env);
+    }
+    if (parsed.command === "sessions") {
+      return await commandSessions(parsed, env);
+    }
+    if (parsed.command === "models") {
+      const loaded = await loadConfig({
+        cwd: process.cwd(),
+        configPath: parsed.configPath,
+        env,
+      });
+      return commandModels(parsed, loaded, env);
+    }
+    if (parsed.command === "config") {
+      const loaded = await loadConfig({
+        cwd: process.cwd(),
+        configPath: parsed.configPath,
+        env,
+      });
+      return commandConfig(parsed, loaded, env);
+    }
+    throw new Error(`Unknown command: ${parsed.command}`);
+  } catch (error) {
+    process.stderr.write(`Error: ${errorText(error)}\n`);
+    return 1;
+  }
+}
+
+export type { FreeCodeConfig };

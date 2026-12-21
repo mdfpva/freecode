@@ -1,0 +1,69 @@
+import os from "node:os";
+import path from "node:path";
+import type { FreeCodeConfig } from "../core/config.ts";
+import type { ResolvedModel } from "../core/config.ts";
+import { resolveModel } from "../core/config.ts";
+import type { InstructionFile, Provider } from "../core/types.ts";
+import { createProvider } from "../core/provider/index.ts";
+import { ToolRegistry, createCoreToolRegistry } from "../core/tools/registry.ts";
+import { buildSystemPrompt } from "../core/system-prompt.ts";
+import { NodeWorkspaceFs } from "./node-fs.ts";
+import { createBashTool } from "./tools/bash.ts";
+import { loadInstructions } from "./instructions.ts";
+
+type Env = Record<string, string | undefined>;
+
+export interface NodeTooling {
+  cwd: string;
+  workspace: NodeWorkspaceFs;
+  tools: ToolRegistry;
+}
+
+export function createNodeTooling(cwd: string): NodeTooling {
+  const resolvedCwd = path.resolve(cwd);
+  const workspace = new NodeWorkspaceFs(resolvedCwd);
+  const tools = createCoreToolRegistry(workspace, { webFetch: true });
+  tools.register(createBashTool({ rootDir: resolvedCwd }));
+  return { cwd: resolvedCwd, workspace, tools };
+}
+
+export interface NodeRuntime extends NodeTooling {
+  config: FreeCodeConfig;
+  env: Env;
+  instructions: InstructionFile[];
+  systemPrompt: string;
+  model: ResolvedModel;
+  provider: Provider;
+}
+
+export async function createNodeRuntime(options: {
+  cwd?: string;
+  config?: FreeCodeConfig;
+  env?: Env;
+  modelRef?: string;
+} = {}): Promise<NodeRuntime> {
+  const env = options.env ?? process.env;
+  const config = options.config ?? {};
+  const cwd = path.resolve(options.cwd ?? process.cwd());
+  const model = resolveModel(config, options.modelRef, env);
+  const provider = createProvider(model.providerConfig);
+  const tooling = createNodeTooling(cwd);
+  const instructions = await loadInstructions(cwd, config.instructions ?? [], env);
+  const systemPrompt = buildSystemPrompt({
+    cwd,
+    platform: `${os.platform()} (${os.arch()})`,
+    instructions,
+    customPrompt: config.agent?.systemPrompt,
+    toolNames: tooling.tools.names(),
+    hasBash: true,
+  });
+  return {
+    ...tooling,
+    config,
+    env,
+    instructions,
+    systemPrompt,
+    model,
+    provider,
+  };
+}
