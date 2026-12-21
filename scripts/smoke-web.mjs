@@ -752,6 +752,20 @@ async function main() {
       10_000,
       "local session replay",
     );
+    // Manual compaction summarizes the oldest local turn into a collapsible summary.
+    await page.click("#btn-compact");
+    await page.waitFor(
+      `!document.getElementById("toast").hidden && document.getElementById("toast").textContent.includes("Compacted")`,
+      10_000,
+      "local compaction toast",
+    );
+    await page.waitFor(
+      `!!document.querySelector(".compact-summary") &&
+       document.querySelector(".compact-summary")?.textContent.includes("All done from the fake provider.")`,
+      5_000,
+      "compaction summary rendered",
+    );
+    assertEqual(fakeProvider.state.requests, 4, "fake provider handled the compaction summary request");
     await page.click("#btn-files");
     await page.waitFor(`document.getElementById("files-list").textContent.includes("notes/hello.md")`, 5_000, "workspace file after reload");
     await page.screenshot(path.join(shotsDir, "desktop-local.png"));
