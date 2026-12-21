@@ -15,6 +15,57 @@ export interface LoadedConfig {
   dataDir: string;
 }
 
+function isStringRecord(value: unknown): value is Record<string, string> {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) return false;
+  return Object.values(value as Record<string, unknown>).every((item) => typeof item === "string");
+}
+
+function validateMcpServer(filePath: string, name: string, entry: unknown): void {
+  if (typeof entry !== "object" || entry === null || Array.isArray(entry)) {
+    throw new Error(`Config file ${filePath}: mcp.${name} must be an object`);
+  }
+  const server = entry as Record<string, unknown>;
+  if (server.enabled !== undefined && typeof server.enabled !== "boolean") {
+    throw new Error(`Config file ${filePath}: mcp.${name}.enabled must be a boolean`);
+  }
+  if (server.type !== undefined && server.type !== "local" && server.type !== "remote") {
+    throw new Error(`Config file ${filePath}: mcp.${name}.type must be "local" or "remote"`);
+  }
+  if (server.type === undefined && server.command !== undefined && server.url !== undefined) {
+    throw new Error(`Config file ${filePath}: mcp.${name} must set either "command" or "url", not both`);
+  }
+  const type = server.type ?? (server.url !== undefined ? "remote" : "local");
+  if (type === "local") {
+    const command = server.command;
+    const validCommand =
+      (typeof command === "string" && command.trim().length > 0) ||
+      (Array.isArray(command) &&
+        command.length > 0 &&
+        command.every((part) => typeof part === "string" && part.length > 0));
+    if (!validCommand) {
+      throw new Error(
+        `Config file ${filePath}: mcp.${name}.command must be a non-empty string or an array of strings`,
+      );
+    }
+    if (
+      server.args !== undefined &&
+      (!Array.isArray(server.args) || !server.args.every((arg) => typeof arg === "string"))
+    ) {
+      throw new Error(`Config file ${filePath}: mcp.${name}.args must be an array of strings`);
+    }
+    if (server.env !== undefined && !isStringRecord(server.env)) {
+      throw new Error(`Config file ${filePath}: mcp.${name}.env must be an object of string values`);
+    }
+  } else {
+    if (typeof server.url !== "string" || server.url.trim().length === 0) {
+      throw new Error(`Config file ${filePath}: mcp.${name}.url must be a non-empty string`);
+    }
+    if (server.headers !== undefined && !isStringRecord(server.headers)) {
+      throw new Error(`Config file ${filePath}: mcp.${name}.headers must be an object of string values`);
+    }
+  }
+}
+
 function validateConfig(config: unknown, filePath: string): FreeCodeConfig {
   if (typeof config !== "object" || config === null || Array.isArray(config)) {
     throw new Error(`Config file ${filePath} must contain a JSON object`);
@@ -50,6 +101,14 @@ function validateConfig(config: unknown, filePath: string): FreeCodeConfig {
       !record.instructions.every((item) => typeof item === "string")
     ) {
       throw new Error(`Config file ${filePath}: "instructions" must be an array of strings`);
+    }
+  }
+  if (record.mcp !== undefined) {
+    if (typeof record.mcp !== "object" || record.mcp === null || Array.isArray(record.mcp)) {
+      throw new Error(`Config file ${filePath}: "mcp" must be an object`);
+    }
+    for (const [name, entry] of Object.entries(record.mcp as Record<string, unknown>)) {
+      validateMcpServer(filePath, name, entry);
     }
   }
   if (record.autoApprove !== undefined && typeof record.autoApprove !== "boolean") {

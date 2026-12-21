@@ -10,6 +10,7 @@ import { buildSystemPrompt } from "../core/system-prompt.ts";
 import { NodeWorkspaceFs } from "./node-fs.ts";
 import { createBashTool } from "./tools/bash.ts";
 import { loadInstructions } from "./instructions.ts";
+import { connectMcpServers } from "./mcp.ts";
 
 type Env = Record<string, string | undefined>;
 
@@ -34,6 +35,10 @@ export interface NodeRuntime extends NodeTooling {
   systemPrompt: string;
   model: ResolvedModel;
   provider: Provider;
+  /** Non-fatal MCP connection problems to show to the user. */
+  mcpWarnings: string[];
+  /** Closes MCP server connections (safe to call more than once). */
+  close: () => Promise<void>;
 }
 
 export async function createNodeRuntime(options: {
@@ -48,22 +53,31 @@ export async function createNodeRuntime(options: {
   const model = resolveModel(config, options.modelRef, env);
   const provider = createProvider(model.providerConfig);
   const tooling = createNodeTooling(cwd);
-  const instructions = await loadInstructions(cwd, config.instructions ?? [], env);
-  const systemPrompt = buildSystemPrompt({
-    cwd,
-    platform: `${os.platform()} (${os.arch()})`,
-    instructions,
-    customPrompt: config.agent?.systemPrompt,
-    toolNames: tooling.tools.names(),
-    hasBash: true,
-  });
-  return {
-    ...tooling,
-    config,
-    env,
-    instructions,
-    systemPrompt,
-    model,
-    provider,
-  };
+  const mcp = await connectMcpServers(config.mcp, { env, cwd });
+  try {
+    for (const tool of mcp.tools) tooling.tools.register(tool);
+    const instructions = await loadInstructions(cwd, config.instructions ?? [], env);
+    const systemPrompt = buildSystemPrompt({
+      cwd,
+      platform: `${os.platform()} (${os.arch()})`,
+      instructions,
+      customPrompt: config.agent?.systemPrompt,
+      toolNames: tooling.tools.names(),
+      hasBash: true,
+    });
+    return {
+      ...tooling,
+      config,
+      env,
+      instructions,
+      systemPrompt,
+      model,
+      provider,
+      mcpWarnings: mcp.warnings,
+      close: mcp.close,
+    };
+  } catch (error) {
+    await mcp.close();
+    throw error;
+  }
 }

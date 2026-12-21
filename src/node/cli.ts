@@ -302,6 +302,9 @@ async function commandRun(
     env,
     modelRef,
   });
+  for (const warning of runtime.mcpWarnings) {
+    process.stderr.write(`Warning: ${warning}\n`);
+  }
   let session = existing;
   if (!session) {
     session = await store.create({ cwd, model: runtime.model.ref });
@@ -337,6 +340,7 @@ async function commandRun(
     return 1;
   } finally {
     printer.finish();
+    await runtime.close();
   }
   return 0;
 }
@@ -368,6 +372,9 @@ async function commandInteractive(
   } catch (error) {
     process.stderr.write(`Error: ${errorText(error)}\n`);
     return 1;
+  }
+  for (const warning of runtime.mcpWarnings) {
+    process.stderr.write(`Warning: ${warning}\n`);
   }
 
   let session = existing;

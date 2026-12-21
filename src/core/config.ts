@@ -251,5 +251,16 @@ export function redactConfig(config: FreeCodeConfig): FreeCodeConfig {
     }
   }
   if (copy.server?.token) copy.server.token = "***";
+  if (copy.mcp) {
+    for (const server of Object.values(copy.mcp)) {
+      if (!server) continue;
+      if (server.headers) {
+        for (const key of Object.keys(server.headers)) server.headers[key] = "***";
+      }
+      if (server.env) {
+        for (const key of Object.keys(server.env)) server.env[key] = "***";
+      }
+    }
+  }
   return copy;
 }

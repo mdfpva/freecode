@@ -9,6 +9,7 @@ import type { AgentEvent, Session } from "../core/types.ts";
 import { runAgent } from "../core/agent.ts";
 import { NAME, VERSION } from "../version.ts";
 import { createNodeRuntime, createNodeTooling } from "./runtime.ts";
+import { connectMcpServers } from "./mcp.ts";
 import { FileSessionStore } from "./session-store.ts";
 import { getDataDir } from "./paths.ts";
 import { listModelOptions } from "./models.ts";
@@ -258,6 +259,7 @@ export async function startServer(options: ServerOptions = {}): Promise<RunningS
         throw new HttpError(400, errorPayload(error));
       }
 
+      try {
       const controller = new AbortController();
       res.on("close", () => {
         if (!res.writableEnded) controller.abort();
@@ -338,6 +340,9 @@ export async function startServer(options: ServerOptions = {}): Promise<RunningS
         clearInterval(ping);
       }
       if (!res.writableEnded) res.end();
+      } finally {
+        await runtime.close();
+      }
     } finally {
       activeSessions.delete(sessionId);
     }
@@ -366,13 +371,16 @@ export async function startServer(options: ServerOptions = {}): Promise<RunningS
     }
 
     if (pathname === "/api/info" && method === "GET") {
+      const mcpServers = Object.entries(config.mcp ?? {}).filter(
+        ([, entry]) => typeof entry === "object" && entry !== null && entry.enabled !== false,
+      ).length;
       sendJson(res, 200, {
         name: NAME,
         version: VERSION,
         cwd: serverCwd,
         defaultModel: detectDefaultModel(config, env) ?? null,
         models: listModelOptions(config, env),
-        features: { web: Boolean(webRoot), streaming: true },
+        features: { web: Boolean(webRoot), streaming: true, mcp: mcpServers },
       });
       return;
     }
@@ -384,13 +392,19 @@ export async function startServer(options: ServerOptions = {}): Promise<RunningS
 
     if (pathname === "/api/tools" && method === "GET") {
       const tooling = createNodeTooling(serverCwd);
-      sendJson(res, 200, {
-        tools: tooling.tools.definitions().map((definition) => ({
-          name: definition.name,
-          description: definition.description,
-          parameters: definition.parameters,
-        })),
-      });
+      const mcp = await connectMcpServers(config.mcp, { env, cwd: serverCwd });
+      try {
+        for (const tool of mcp.tools) tooling.tools.register(tool);
+        sendJson(res, 200, {
+          tools: tooling.tools.definitions().map((definition) => ({
+            name: definition.name,
+            description: definition.description,
+            parameters: definition.parameters,
+          })),
+        });
+      } finally {
+        await mcp.close();
+      }
       return;
     }
 

@@ -167,8 +167,13 @@ export async function runInteractive(options: InteractiveOptions): Promise<numbe
             session = loaded;
             if (loaded.model && loaded.model !== currentModelRef) {
               try {
-                runtime = await createNodeRuntime({ cwd, config, env, modelRef: loaded.model });
+                const nextRuntime = await createNodeRuntime({ cwd, config, env, modelRef: loaded.model });
+                await runtime.close();
+                runtime = nextRuntime;
                 currentModelRef = runtime.model.ref;
+                for (const warning of runtime.mcpWarnings) {
+                  process.stderr.write(`Warning: ${warning}\n`);
+                }
               } catch (error) {
                 output.write(
                   `${style.yellow("Could not switch to session model:")} ${error instanceof Error ? error.message : String(error)}\n`,
@@ -193,10 +198,14 @@ export async function runInteractive(options: InteractiveOptions): Promise<numbe
               break;
             }
             const nextRuntime = await createNodeRuntime({ cwd, config, env, modelRef: argument });
+            await runtime.close();
             runtime = nextRuntime;
             currentModelRef = runtime.model.ref;
             session.model = currentModelRef;
             await store.save(session);
+            for (const warning of runtime.mcpWarnings) {
+              process.stderr.write(`Warning: ${warning}\n`);
+            }
             output.write(`${style.dim("Model set to")} ${style.cyan(currentModelRef)}\n`);
             break;
           }
@@ -300,6 +309,7 @@ export async function runInteractive(options: InteractiveOptions): Promise<numbe
   }
 
   if (!closed) rl.close();
+  await runtime.close();
   output.write(style.dim("Goodbye.") + "\n");
   return 0;
 }
