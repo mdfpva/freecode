@@ -8,7 +8,7 @@ A free, open-source (AGPL-3.0), OpenCode-like AI coding agent that runs in the t
 - **Real coding tools** — `read`, `write`, `edit`, `glob`, `grep`, `webfetch`, and `bash` (Node only), with allow/ask/deny permissions, plan mode, and abortable runs.
 - **MCP servers** — connect local (stdio) and remote (Streamable HTTP) Model Context Protocol servers and expose their tools to the agent.
 - **Subagents** — the `task` tool delegates focused, self-contained work to a nested agent loop with fresh context.
-- **Sessions that persist** — stored on disk in Node, in the API server, or in `localStorage` in the browser.
+- **Sessions that persist** — stored on disk in Node, in the API server, or in `localStorage` in the browser; set `smallModel` for concise generated titles.
 
 > FreeCode is an independent implementation written from scratch. OpenCode and other coding agents are used only as behavioral references.
 
@@ -138,6 +138,7 @@ See [`freecode.example.json`](./freecode.example.json) for a complete example. S
 | Field | Description |
 | --- | --- |
 | `model` | Default model ref (`provider/model`) |
+| `smallModel` | Optional model ref (`provider/model`) used to generate concise titles for new sessions (see [Automatic session titles](#automatic-session-titles)) |
 | `provider` | Map of provider id → `{ type, baseURL, apiKey, apiKeyEnv, headers, models, defaultModel, enabled }` |
 | `permission` | Map of permission kind or tool name → `"allow" \| "ask" \| "deny"` |
 | `instructions` | Extra instruction files or glob patterns to include in the system prompt |
@@ -148,7 +149,7 @@ See [`freecode.example.json`](./freecode.example.json) for a complete example. S
 | `mcp` | Map of MCP server name → `{ type, command, args, env, url, headers, enabled }` (see [MCP servers](#mcp-servers)) |
 | `server` | `{ host, port, cors, token }` defaults for `freecode serve` |
 
-`smallModel` is reserved in the config type but not wired up yet.
+`smallModel` normally points at a faster/cheaper model (for example `anthropic/claude-3-5-haiku-20241022` or `openai/gpt-4.1-mini`). If it is misconfigured (unknown provider or missing API key), FreeCode prints a warning and falls back to the prompt-derived title.
 
 **Environment variables:** `ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, `OPENROUTER_API_KEY`, `DEEPSEEK_API_KEY`, `GROQ_API_KEY`, `MISTRAL_API_KEY`, `XAI_API_KEY`, `OLLAMA_API_KEY`, `OLLAMA_HOST`, `FREECODE_MODEL`, `FREECODE_AUTO`, `FREECODE_CONFIG`, `FREECODE_CONFIG_DIR`, `FREECODE_DATA_DIR`, `FREECODE_SERVER_TOKEN`, `FREECODE_HOST`, `FREECODE_PORT`, `FREECODE_CORS`, `FREECODE_SHELL`.
 
@@ -159,6 +160,10 @@ See [`freecode.example.json`](./freecode.example.json) for a complete example. S
 - files or globs listed in `instructions` (missing explicit files are an error; globs are capped at 25 files).
 
 **Data directory** — sessions are stored as JSON in `<data dir>/sessions/` where the data dir is `$FREECODE_DATA_DIR`, `$XDG_DATA_HOME/freecode`, or `~/.local/share/freecode`.
+
+### Automatic session titles
+
+New sessions start with a title derived from the first prompt. When `smallModel` is configured, FreeCode also asks that model (with no tools and a 64-token cap) for a concise title of at most 6 words after the first run, then saves it before emitting the final `done` event — so CLI output, the server API, and the web UI's session list all see the generated title. The request has a 10 s timeout; failures, timeouts, and aborts leave the derived title in place and never fail the run. Explicit titles (for example `POST /api/sessions` with `title`) are never overwritten, and follow-up prompts in an existing session never regenerate the title. Browser local mode exposes the same feature as **Title model** in Settings (a model ID on the same configured provider).
 
 ## Tools and permissions
 
@@ -227,7 +232,7 @@ Open the printed URL in a browser. The app is a mobile-first PWA with an install
 Two workspace modes:
 
 - **Remote server** — connects to a `freecode serve` instance and uses its tools, including `bash`, in the server's workspace. When the page is served by a FreeCode server, the first run auto-detects and connects to it. Set a token in Settings if the server requires one, or open `/?server=http://host:4096&token=secret`. Ask-permission tools are denied unless **Auto-approve** is enabled (there is no interactive approval prompt in remote mode).
-- **Local browser** — the agent runs entirely in the browser against a private virtual workspace stored in `localStorage` (`freecode.workspace.v1`). File tools (`read`, `write`, `edit`, `glob`, `grep`) and `webfetch` work; `bash` is unavailable. Provider requests go directly from the browser to the provider, so the provider must allow CORS requests (Ollama: set `OLLAMA_ORIGINS=*`; OpenAI-compatible local servers such as LM Studio/vLLM usually support CORS). With the bundled `mock/echo` provider this works fully offline.
+- **Local browser** — the agent runs entirely in the browser against a private virtual workspace stored in `localStorage` (`freecode.workspace.v1`). File tools (`read`, `write`, `edit`, `glob`, `grep`) and `webfetch` work; `bash` is unavailable. Provider requests go directly from the browser to the provider, so the provider must allow CORS requests (Ollama: set `OLLAMA_ORIGINS=*`; OpenAI-compatible local servers such as LM Studio/vLLM usually support CORS). With the bundled `mock/echo` provider this works fully offline. Set **Title model** in Settings to generate session titles with a smaller model on the same provider.
 
 URL parameters: `?mode=local` or `?mode=remote` force a mode, and `?server=<url>&token=<token>` pre-configures a remote connection. Settings, API keys, sessions (`freecode.session.*`), and the virtual workspace are stored only in the browser's `localStorage`; **Settings → Clear local data** erases them. Local mode is limited by the browser's `localStorage` quota (a few MB), so it is best for small projects and experiments.
 
@@ -284,7 +289,7 @@ npm install              # install dev dependencies
 npm run dev -- --model mock/echo "hi"   # run the CLI directly from TypeScript sources
 npm run typecheck        # npx tsc --noEmit (src + test)
 npm run build            # tsc -p tsconfig.build.json + esbuild web bundle into dist/web
-npm test                 # node --test on test/*.test.ts (115 tests)
+npm test                 # node --test on test/*.test.ts (122 tests)
 npm run test:coverage    # Node's built-in coverage reporter
 npm run smoke:web        # headless Chrome end-to-end check of the web UI/PWA
 ```
@@ -311,7 +316,7 @@ test/          Node test runner suites (unit, HTTP/SSE server e2e, CLI subproces
 
 ### Not yet implemented
 
-- `smallModel` is reserved but unused; there is no automatic session-title summarization or context compaction.
+- Context compaction: long sessions are never automatically summarized or compacted (`smallModel` is only used for session titles).
 - LSP diagnostics, image/multimodal input, session search, and provider-side model discovery (`freecode models` uses built-in presets plus configured `models`/`defaultModel`).
 - MCP resources/prompts and server-initiated requests (sampling, roots, elicitation) — only MCP tools are supported, and incoming server requests are declined.
 - Native iOS/Android apps — mobile support is the PWA (local browser mode) plus the Node CLI/server on Android via Termux.
