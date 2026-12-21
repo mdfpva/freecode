@@ -394,6 +394,9 @@ body.sidebar-collapsed .sidebar {
 }
 
 .sidebar-head {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
   padding: 12px;
 }
 

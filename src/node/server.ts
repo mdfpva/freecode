@@ -415,7 +415,8 @@ export async function startServer(options: ServerOptions = {}): Promise<RunningS
     }
 
     if (pathname === "/api/sessions" && method === "GET") {
-      const sessions = await store.list();
+      const queryText = query.get("q")?.trim() ?? "";
+      const sessions = queryText ? await store.search(queryText) : await store.list();
       const cwdFilter = query.get("cwd");
       sendJson(res, 200, {
         sessions: cwdFilter ? sessions.filter((session) => session.cwd === path.resolve(cwdFilter)) : sessions,

@@ -1,5 +1,5 @@
 import type { Session, SessionStore, SessionSummary } from "../core/types.ts";
-import { createSession, summarizeSession } from "../core/session.ts";
+import { createSession, sessionMatchesQuery, summarizeSession } from "../core/session.ts";
 import { MemoryWorkspaceFs } from "../core/virtual-fs.ts";
 import { safeStorage } from "./storage.ts";
 
@@ -37,15 +37,29 @@ export class BrowserSessionStore implements SessionStore {
     safeStorage.set(`${SESSION_PREFIX}${session.id}`, JSON.stringify(session));
   }
 
-  async list(): Promise<SessionSummary[]> {
-    const summaries: SessionSummary[] = [];
+  private async allSessions(): Promise<Session[]> {
+    const sessions: Session[] = [];
     for (const key of safeStorage.keys(SESSION_PREFIX)) {
       const id = key.slice(SESSION_PREFIX.length);
       const session = await this.load(id);
-      if (session) summaries.push(summarizeSession(session));
+      if (session) sessions.push(session);
     }
+    return sessions;
+  }
+
+  private sortedSummaries(sessions: Session[]): SessionSummary[] {
+    const summaries = sessions.map(summarizeSession);
     summaries.sort((a, b) => (a.updatedAt < b.updatedAt ? 1 : a.updatedAt > b.updatedAt ? -1 : 0));
     return summaries;
+  }
+
+  async list(): Promise<SessionSummary[]> {
+    return this.sortedSummaries(await this.allSessions());
+  }
+
+  async search(query: string): Promise<SessionSummary[]> {
+    const sessions = await this.allSessions();
+    return this.sortedSummaries(sessions.filter((session) => sessionMatchesQuery(session, query)));
   }
 
   async delete(id: string): Promise<boolean> {

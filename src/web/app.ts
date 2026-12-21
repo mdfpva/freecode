@@ -54,6 +54,7 @@ function el<K extends keyof HTMLElementTagNameMap>(
 const appEl = byId<HTMLDivElement>("app");
 const messagesEl = byId<HTMLDivElement>("messages");
 const sessionListEl = byId<HTMLDivElement>("session-list");
+const sessionSearchInput = byId<HTMLInputElement>("session-search");
 const storageNoteEl = byId<HTMLSpanElement>("storage-note");
 const modeChipEl = byId<HTMLSpanElement>("mode-chip");
 const modelTextEl = byId<HTMLSpanElement>("model-chip-text");
@@ -128,6 +129,9 @@ let editingFile: string | null = null;
 let pendingPermission: { resolve: (allow: boolean) => void } | null = null;
 let replayToolCards = new Map<string, ToolCardElements>();
 let liveToolCards = new Map<string, ToolCardElements>();
+let sessionQuery = "";
+let sessionSearchTimer: number | undefined;
+let sessionRefreshSeq = 0;
 let deferredInstallPrompt: { prompt: () => Promise<void>; userChoice: Promise<{ outcome: string }> } | null =
   null;
 
@@ -705,7 +709,14 @@ function renderSession(): void {
 function renderSessionList(): void {
   sessionListEl.textContent = "";
   if (summaries.length === 0) {
-    const empty = el("div", "session-empty", "No saved sessions yet. Start chatting and it will show up here.");
+    const query = sessionQuery.trim();
+    const empty = el(
+      "div",
+      "session-empty",
+      query
+        ? `No sessions match "${query}".`
+        : "No saved sessions yet. Start chatting and it will show up here.",
+    );
     sessionListEl.appendChild(empty);
     return;
   }
@@ -1075,23 +1086,26 @@ async function submitPrompt(): Promise<void> {
 /* -------------------------------------------------------------------------- */
 
 async function refreshSessions(): Promise<void> {
+  const seq = ++sessionRefreshSeq;
+  const query = sessionQuery.trim();
+  let next: SessionSummary[] = [];
   if (settings.mode === "local") {
     try {
-      summaries = await store.list();
+      next = query ? await store.search(query) : await store.list();
     } catch {
-      summaries = [];
+      next = [];
     }
   } else if (settings.serverUrl) {
     try {
-      summaries = await remote.listRemoteSessions(settings.serverUrl, settings.token);
+      next = await remote.listRemoteSessions(settings.serverUrl, settings.token, { query });
       remoteError = null;
     } catch (error) {
-      summaries = [];
+      next = [];
       remoteError = errorText(error);
     }
-  } else {
-    summaries = [];
   }
+  if (seq !== sessionRefreshSeq) return;
+  summaries = next;
   renderSessionList();
   updateModeUI();
 }
@@ -1333,6 +1347,12 @@ async function applySettingsChange(previous: WebSettings): Promise<void> {
     previous.token !== settings.token;
 
   if (connectionChanged) {
+    sessionQuery = "";
+    sessionSearchInput.value = "";
+    if (sessionSearchTimer !== undefined) {
+      window.clearTimeout(sessionSearchTimer);
+      sessionSearchTimer = undefined;
+    }
     if (running) {
       stopRun();
       // Let the aborted run unwind before switching workspaces/modes so a session id from
@@ -1523,6 +1543,15 @@ function bindEvents(): void {
 
   btnNewSession.addEventListener("click", () => {
     newSession();
+  });
+
+  sessionSearchInput.addEventListener("input", () => {
+    sessionQuery = sessionSearchInput.value.trim();
+    if (sessionSearchTimer !== undefined) window.clearTimeout(sessionSearchTimer);
+    sessionSearchTimer = window.setTimeout(() => {
+      sessionSearchTimer = undefined;
+      void refreshSessions();
+    }, 180);
   });
 
   btnModel.addEventListener("click", openSettings);

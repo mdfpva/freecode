@@ -60,12 +60,14 @@ export async function fetchRemoteInfo(
 export async function listRemoteSessions(
   serverUrl: string,
   token: string,
-  signal?: AbortSignal,
+  options: { signal?: AbortSignal; query?: string } = {},
 ): Promise<SessionSummary[]> {
   const base = normalizeBase(serverUrl);
-  const response = await fetch(`${base}/api/sessions`, {
+  const query = options.query?.trim();
+  const suffix = query ? `?q=${encodeURIComponent(query)}` : "";
+  const response = await fetch(`${base}/api/sessions${suffix}`, {
     headers: buildHeaders(token, false),
-    signal,
+    signal: options.signal,
   });
   if (!response.ok) throw new Error(await responseError(response));
   const data = (await response.json()) as { sessions: SessionSummary[] };

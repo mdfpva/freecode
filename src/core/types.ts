@@ -148,6 +148,8 @@ export interface SessionStore {
   load(id: string): Promise<Session | null>;
   save(session: Session): Promise<void>;
   list(): Promise<SessionSummary[]>;
+  /** Summaries of sessions matching a case-insensitive text query (empty query = all). */
+  search(query: string): Promise<SessionSummary[]>;
   delete(id: string): Promise<boolean>;
   latest(cwd?: string): Promise<Session | null>;
 }

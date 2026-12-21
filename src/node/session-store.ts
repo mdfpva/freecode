@@ -1,7 +1,7 @@
 import fs from "node:fs/promises";
 import path from "node:path";
 import type { Session, SessionStore, SessionSummary } from "../core/types.ts";
-import { createSession, summarizeSession } from "../core/session.ts";
+import { createSession, sessionMatchesQuery, summarizeSession } from "../core/session.ts";
 import { getSessionsDir } from "./paths.ts";
 
 const SAFE_ID = /^[A-Za-z0-9_-]{1,128}$/;
@@ -67,7 +67,7 @@ export class FileSessionStore implements SessionStore {
     await fs.rename(tempPath, filePath);
   }
 
-  async list(): Promise<SessionSummary[]> {
+  private async readAll(): Promise<Session[]> {
     await fs.mkdir(this.directory, { recursive: true });
     let files: string[];
     try {
@@ -75,20 +75,36 @@ export class FileSessionStore implements SessionStore {
     } catch {
       return [];
     }
-    const summaries: SessionSummary[] = [];
+    const sessions: Session[] = [];
     for (const file of files) {
       if (!file.endsWith(".json")) continue;
       const id = file.slice(0, -".json".length);
       if (!SAFE_ID.test(id)) continue;
       try {
         const session = await this.load(id);
-        if (session) summaries.push(summarizeSession(session));
+        if (session) sessions.push(session);
       } catch {
         // Skip unreadable or corrupted session files in listings.
       }
     }
+    return sessions;
+  }
+
+  private sortedSummaries(sessions: Session[]): SessionSummary[] {
+    const summaries = sessions.map(summarizeSession);
     summaries.sort((a, b) => (a.updatedAt < b.updatedAt ? 1 : a.updatedAt > b.updatedAt ? -1 : 0));
     return summaries;
+  }
+
+  async list(): Promise<SessionSummary[]> {
+    return this.sortedSummaries(await this.readAll());
+  }
+
+  async search(query: string): Promise<SessionSummary[]> {
+    const sessions = await this.readAll();
+    return this.sortedSummaries(
+      sessions.filter((session) => sessionMatchesQuery(session, query)),
+    );
   }
 
   async delete(id: string): Promise<boolean> {

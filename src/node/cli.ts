@@ -37,7 +37,7 @@ Usage:
   freecode                              Start an interactive session
   freecode "prompt"                     Run a one-shot prompt
   freecode run [options] [prompt...]    Run one-shot (reads stdin if piped)
-  freecode sessions [list|show|delete]  Manage saved sessions
+  freecode sessions [list|search|show|delete]  Manage saved sessions
   freecode models [--json]              List models and provider readiness
   freecode config [path|--json]         Show effective config (secrets redacted)
   freecode serve [options]              Start HTTP API + mobile-friendly web UI/PWA
@@ -458,6 +458,26 @@ async function commandSessions(
     return 0;
   }
 
+  if (subcommand === "search" || subcommand === "find") {
+    const query = parsed.positionals.slice(1).join(" ").trim();
+    if (!query) throw new Error("Usage: freecode sessions search <query>");
+    const summaries = await store.search(query);
+    if (parsed.json) {
+      process.stdout.write(`${JSON.stringify({ query, sessions: summaries }, null, 2)}\n`);
+      return 0;
+    }
+    if (summaries.length === 0) {
+      process.stdout.write(`No sessions matching "${query}".\n`);
+      return 0;
+    }
+    for (const summary of summaries) {
+      process.stdout.write(
+        `${summary.id}  ${formatTimestamp(summary.updatedAt)}  ${summary.messageCount.toString().padStart(3)} msgs  ${summary.title}\n`,
+      );
+    }
+    return 0;
+  }
+
   if (subcommand === "show") {
     if (!idArg) throw new Error("Usage: freecode sessions show <id>");
     const session = await store.load(idArg);
@@ -503,7 +523,7 @@ async function commandSessions(
     return 0;
   }
 
-  throw new Error(`Unknown sessions subcommand: ${subcommand}. Use list, show, or delete.`);
+  throw new Error(`Unknown sessions subcommand: ${subcommand}. Use list, search, show, or delete.`);
 }
 
 function commandModels(

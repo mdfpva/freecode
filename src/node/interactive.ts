@@ -16,7 +16,7 @@ type Env = Record<string, string | undefined>;
 const HELP_TEXT = `Commands:
   /help               Show this help
   /new                Start a new session
-  /sessions           List recent saved sessions
+  /sessions [query]   List recent saved sessions, optionally filtered by a text query
   /open <id>          Switch to a saved session
   /model [provider/model]  Show or change the model
   /auto               Toggle auto-approval of "ask" permissions
@@ -149,8 +149,13 @@ export async function runInteractive(options: InteractiveOptions): Promise<numbe
             break;
           }
           case "/sessions": {
-            const summaries = (await store.list()).slice(0, 10);
-            output.write(`\n${formatSessionTable(summaries)}\n`);
+            const matching = argument ? await store.search(argument) : await store.list();
+            const summaries = matching.slice(0, 10);
+            if (argument && summaries.length === 0) {
+              output.write(`${style.yellow("No sessions matching:")} ${argument}\n`);
+            } else {
+              output.write(`\n${formatSessionTable(summaries)}\n`);
+            }
             break;
           }
           case "/open":

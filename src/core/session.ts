@@ -64,3 +64,22 @@ export function summarizeSession(session: Session): SessionSummary {
   if (session.provider) summary.provider = session.provider;
   return summary;
 }
+
+/**
+ * Case-insensitive search over a session's metadata and messages.
+ * Whitespace-separated terms must all appear somewhere in the session; an empty query matches.
+ */
+export function sessionMatchesQuery(session: Session, query: string): boolean {
+  const terms = query.toLowerCase().split(/\s+/).filter((term) => term.length > 0);
+  if (terms.length === 0) return true;
+  const parts: string[] = [session.id, session.title, session.cwd, session.model ?? "", session.provider ?? ""];
+  for (const message of session.messages) {
+    parts.push(message.content);
+    if (message.toolName) parts.push(message.toolName);
+    for (const call of message.toolCalls ?? []) {
+      parts.push(call.name, call.arguments);
+    }
+  }
+  const haystack = parts.join("\n").toLowerCase();
+  return terms.every((term) => haystack.includes(term));
+}
