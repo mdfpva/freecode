@@ -7,6 +7,7 @@ A free, open-source (AGPL-3.0), OpenCode-like AI coding agent that runs in the t
 - **Your choice of model** — Anthropic, OpenAI, OpenRouter, DeepSeek, Groq, Mistral, xAI, Ollama, any OpenAI- or Anthropic-compatible endpoint, or the offline `mock/echo` demo provider.
 - **Real coding tools** — `read`, `write`, `edit`, `glob`, `grep`, `webfetch`, and `bash` (Node only), with allow/ask/deny permissions, plan mode, and abortable runs.
 - **MCP servers** — connect local (stdio) and remote (Streamable HTTP) Model Context Protocol servers and expose their tools to the agent.
+- **Subagents** — the `task` tool delegates focused, self-contained work to a nested agent loop with fresh context.
 - **Sessions that persist** — stored on disk in Node, in the API server, or in `localStorage` in the browser.
 
 > FreeCode is an independent implementation written from scratch. OpenCode and other coding agents are used only as behavioral references.
@@ -171,10 +172,13 @@ See [`freecode.example.json`](./freecode.example.json) for a complete example. S
 | `webfetch` | `webfetch` | Fetch an HTTP(S) URL and convert HTML to text |
 | `bash` | `bash` | Run a shell command in the workspace (Node CLI/server only, not browser local mode) |
 | `mcp_<server>_<tool>` | `mcp` | Tools discovered from configured MCP servers (Node CLI/server only) |
+| `task` | `task` | Delegate a self-contained subtask to a subagent with fresh context (Node and browser local mode) |
 
 Workspace file tools operate on logical POSIX paths rooted at `/` for the workspace directory (`src/core/path.ts`); the Node filesystem adapter rejects paths and symlinks that escape the workspace root. The `bash` tool runs in the workspace directory with your user's full privileges and is **not sandboxed** — use permissions and plan mode deliberately. On Unix it uses bash/sh, on Windows `cmd` (override with `FREECODE_SHELL`), and it kills the process tree on timeout (default 120 s, max 600 s) or abort.
 
-Default permissions are `read: allow` and `edit`, `bash`, `webfetch`, `mcp`: `ask`. A rule can target a kind or a specific tool name (`"write": "deny"`, `"mcp_github_search": "allow"`). `--auto` turns `ask` into `allow` but never overrides `deny`. `--plan` denies `edit`, `bash`, and `mcp` outright, even with `--auto`.
+`task` runs a nested agent loop in a fresh, unsaved session with the same provider, model, and workspace tools (minus `task` itself, so subagents cannot spawn further subagents). The subagent inherits the parent's permissions, auto-approve state, plan mode, approver, and abort signal; its intermediate messages stay out of the parent session, and only a compact report (with tool-call count and step-limit/error status) is returned as the tool result. The child defaults to 16 steps and its report is capped at 40,000 characters.
+
+Default permissions are `read: allow` and `edit`, `bash`, `webfetch`, `mcp`, `task`: `ask`. A rule can target a kind or a specific tool name (`"write": "deny"`, `"mcp_github_search": "allow"`, `"task": "deny"`). `--auto` turns `ask` into `allow` but never overrides `deny`. `--plan` denies `edit`, `bash`, and `mcp` outright, even with `--auto`; `task` itself remains available in plan mode, but the subagent inherits plan mode so its edits, shell commands, and MCP calls are blocked too.
 
 ## MCP servers
 
@@ -238,7 +242,7 @@ All endpoints except `/health` and the static web app require `Authorization: Be
 | `GET /health` | Unauthenticated health check `{ status, name, version }` |
 | `GET /api/info` | Server name/version, workspace `cwd`, default model, model options, `features` (`web`, `streaming`, `mcp` enabled server count) |
 | `GET /api/models` | Model options with availability and default marker |
-| `GET /api/tools` | Tool definitions exposed to the model (including connected MCP tools) |
+| `GET /api/tools` | Tool definitions exposed to the model (including `task` and connected MCP tools) |
 | `GET /api/sessions[?cwd=...]` | Session summaries (newest first) |
 | `POST /api/sessions` | Create a session: `{ title?, model?, cwd? }` (`cwd` must exist) |
 | `GET /api/sessions/:id` | Load a full session |
@@ -280,7 +284,7 @@ npm install              # install dev dependencies
 npm run dev -- --model mock/echo "hi"   # run the CLI directly from TypeScript sources
 npm run typecheck        # npx tsc --noEmit (src + test)
 npm run build            # tsc -p tsconfig.build.json + esbuild web bundle into dist/web
-npm test                 # node --test on test/*.test.ts (109 tests)
+npm test                 # node --test on test/*.test.ts (115 tests)
 npm run test:coverage    # Node's built-in coverage reporter
 npm run smoke:web        # headless Chrome end-to-end check of the web UI/PWA
 ```
@@ -308,7 +312,7 @@ test/          Node test runner suites (unit, HTTP/SSE server e2e, CLI subproces
 ### Not yet implemented
 
 - `smallModel` is reserved but unused; there is no automatic session-title summarization or context compaction.
-- Subagents, LSP diagnostics, image/multimodal input, session search, and provider-side model discovery (`freecode models` uses built-in presets plus configured `models`/`defaultModel`).
+- LSP diagnostics, image/multimodal input, session search, and provider-side model discovery (`freecode models` uses built-in presets plus configured `models`/`defaultModel`).
 - MCP resources/prompts and server-initiated requests (sampling, roots, elicitation) — only MCP tools are supported, and incoming server requests are declined.
 - Native iOS/Android apps — mobile support is the PWA (local browser mode) plus the Node CLI/server on Android via Termux.
 
