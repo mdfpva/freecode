@@ -6,6 +6,7 @@ import { resolveModel } from "../core/config.ts";
 import type { InstructionFile, Provider } from "../core/types.ts";
 import { createProvider } from "../core/provider/index.ts";
 import { ToolRegistry, createCoreToolRegistry } from "../core/tools/registry.ts";
+import { createSubagentTool } from "../core/tools/subagent.ts";
 import { buildSystemPrompt } from "../core/system-prompt.ts";
 import { NodeWorkspaceFs } from "./node-fs.ts";
 import { createBashTool } from "./tools/bash.ts";
@@ -62,9 +63,20 @@ export async function createNodeRuntime(options: {
       platform: `${os.platform()} (${os.arch()})`,
       instructions,
       customPrompt: config.agent?.systemPrompt,
-      toolNames: tooling.tools.names(),
+      toolNames: [...tooling.tools.names(), "task"],
       hasBash: true,
     });
+    tooling.tools.register(
+      createSubagentTool({
+        provider,
+        model: model.ref,
+        systemPrompt,
+        tools: () => tooling.tools.list(),
+        permission: config.permission,
+        maxTokens: config.agent?.maxTokens,
+        maxSteps: config.agent?.maxSteps,
+      }),
+    );
     return {
       ...tooling,
       config,

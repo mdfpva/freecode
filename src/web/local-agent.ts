@@ -3,6 +3,7 @@ import { runAgent, type AgentRunResult } from "../core/agent.ts";
 import { resolveModel } from "../core/config.ts";
 import { createProvider } from "../core/provider/index.ts";
 import { createCoreToolRegistry } from "../core/tools/registry.ts";
+import { createSubagentTool } from "../core/tools/subagent.ts";
 import { buildSystemPrompt } from "../core/system-prompt.ts";
 import type { MemoryWorkspaceFs } from "../core/virtual-fs.ts";
 import type { Session } from "../core/types.ts";
@@ -45,10 +46,20 @@ export async function runLocalAgent(options: LocalRunOptions): Promise<AgentRunR
   const systemPrompt = buildSystemPrompt({
     cwd: BROWSER_WORKSPACE_CWD,
     platform: browserPlatform(),
-    toolNames: tools.names(),
+    toolNames: [...tools.names(), "task"],
     hasBash: false,
     browserWorkspace: true,
   });
+  tools.register(
+    createSubagentTool({
+      provider,
+      model: resolved.ref,
+      systemPrompt,
+      tools: () => tools.list(),
+      permission: { webfetch: "ask" },
+      maxTokens: config.agent?.maxTokens,
+    }),
+  );
 
   if (!session.cwd) session.cwd = BROWSER_WORKSPACE_CWD;
   return await runAgent(

@@ -1,5 +1,5 @@
 export type PermissionAction = "ask" | "allow" | "deny";
-export type PermissionKind = "read" | "edit" | "bash" | "webfetch" | "mcp";
+export type PermissionKind = "read" | "edit" | "bash" | "webfetch" | "mcp" | "task";
 
 export interface PermissionConfig {
   [toolOrKind: string]: PermissionAction | undefined;
@@ -45,6 +45,10 @@ export interface ToolContext {
   cwd: string;
   sessionId: string;
   signal?: AbortSignal;
+  /** Effective run options inherited from the parent agent run (used by composite tools such as task). */
+  autoApprove?: boolean;
+  planMode?: boolean;
+  askPermission?: (request: PermissionRequest) => Promise<boolean>;
 }
 
 export interface Tool {

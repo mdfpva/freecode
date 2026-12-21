@@ -10,6 +10,7 @@ import { runAgent } from "../core/agent.ts";
 import { NAME, VERSION } from "../version.ts";
 import { createNodeRuntime, createNodeTooling } from "./runtime.ts";
 import { connectMcpServers } from "./mcp.ts";
+import { SUBAGENT_TOOL_DEFINITION } from "../core/tools/subagent.ts";
 import { FileSessionStore } from "./session-store.ts";
 import { getDataDir } from "./paths.ts";
 import { listModelOptions } from "./models.ts";
@@ -396,7 +397,10 @@ export async function startServer(options: ServerOptions = {}): Promise<RunningS
       try {
         for (const tool of mcp.tools) tooling.tools.register(tool);
         sendJson(res, 200, {
-          tools: tooling.tools.definitions().map((definition) => ({
+          tools: [
+            ...tooling.tools.definitions(),
+            SUBAGENT_TOOL_DEFINITION,
+          ].map((definition) => ({
             name: definition.name,
             description: definition.description,
             parameters: definition.parameters,

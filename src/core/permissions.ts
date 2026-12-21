@@ -6,6 +6,7 @@ export const DEFAULT_PERMISSIONS: Record<PermissionKind, PermissionAction> = {
   bash: "ask",
   webfetch: "ask",
   mcp: "ask",
+  task: "ask",
 };
 
 export function resolvePermissionAction(

@@ -245,6 +245,9 @@ export async function runAgent(options: AgentRunOptions, prompt: string): Promis
               cwd: session.cwd,
               sessionId: session.id,
               signal: options.signal,
+              autoApprove: options.autoApprove,
+              planMode: options.planMode,
+              askPermission: options.askPermission,
             });
           } catch (error) {
             if (isAbortError(error) || options.signal?.aborted) {
