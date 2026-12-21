@@ -1,0 +1,36 @@
+{
+  "name": "freecode",
+  "version": "0.1.0",
+  "description": "A free, AGPL-licensed, cross-platform AI coding agent for the terminal, desktop, Android, and iOS.",
+  "type": "module",
+  "license": "AGPL-3.0-or-later",
+  "author": "FreeCode contributors",
+  "bin": {
+    "freecode": "bin/freecode.js"
+  },
+  "files": [
+    "bin",
+    "dist",
+    "AGENTS.md",
+    "LICENSE",
+    "README.md",
+    "freecode.example.json"
+  ],
+  "scripts": {
+    "dev": "node src/cli.ts",
+    "build": "tsc -p tsconfig.build.json && node scripts/build-web.mjs",
+    "typecheck": "tsc --noEmit",
+    "test": "node --test --test-reporter=spec test/*.test.ts",
+    "test:coverage": "node --experimental-test-coverage --test test/*.test.ts",
+    "smoke:web": "node scripts/smoke-web.mjs",
+    "prepack": "npm run build"
+  },
+  "engines": {
+    "node": ">=20"
+  },
+  "devDependencies": {
+    "@types/node": "22.20.8",
+    "esbuild": "^0.25.0",
+    "typescript": "^7.1.2"
+  }
+}
