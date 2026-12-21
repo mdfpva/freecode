@@ -8,7 +8,7 @@ A free, open-source (AGPL-3.0), OpenCode-like AI coding agent that runs in the t
 - **Real coding tools** — `read`, `write`, `edit`, `glob`, `grep`, `webfetch`, and `bash` (Node only), with allow/ask/deny permissions, plan mode, and abortable runs.
 - **MCP servers** — connect local (stdio) and remote (Streamable HTTP) Model Context Protocol servers and expose their tools to the agent.
 - **Subagents** — the `task` tool delegates focused, self-contained work to a nested agent loop with fresh context.
-- **Sessions that persist** — stored on disk in Node, in the API server, or in `localStorage` in the browser; set `smallModel` for concise generated titles.
+- **Sessions that persist** — stored on disk in Node, in the API server, or in `localStorage` in the browser; set `smallModel` for concise generated titles, and search sessions by title or message content from the CLI, API, and web sidebar.
 
 > FreeCode is an independent implementation written from scratch. OpenCode and other coding agents are used only as behavioral references.
 
@@ -60,7 +60,7 @@ freecode run --model deepseek/deepseek-chat "explain src/core/agent.ts"
 freecode                              Start an interactive session
 freecode "prompt"                     Run a one-shot prompt
 freecode run [options] [prompt...]    Run one-shot (reads stdin if piped)
-freecode sessions [list|show|delete]  Manage saved sessions
+freecode sessions [list|search|show|delete]  Manage saved sessions
 freecode models [--json]              List models and provider readiness
 freecode config [path|--json]         Show effective config (secrets redacted)
 freecode serve [options]              Start HTTP API + mobile-friendly web UI/PWA
@@ -92,7 +92,11 @@ echo "summarize README.md" | freecode run --model mock/echo --json
 
 The default TTY mode supports multi-line input (end a line with `\`), `Ctrl+C` to abort a running response (press again at the prompt to exit), and these slash commands:
 
-`/help`, `/new`, `/sessions`, `/open <id>`, `/model [provider/model]`, `/auto`, `/plan`, `/clear`, `/pwd`, `/exit`, `/quit`.
+`/help`, `/new`, `/sessions [query]`, `/open <id>`, `/model [provider/model]`, `/auto`, `/plan`, `/clear`, `/pwd`, `/exit`, `/quit`.
+
+### Searching sessions
+
+`freecode sessions search <terms>` (alias `find`) lists saved sessions matching all whitespace-separated terms, case-insensitively, across the session id, title, cwd, model, message content, and tool names/arguments. Add `--json` for machine-readable output. In interactive mode `/sessions <query>` filters the recent list, in the web sidebar the search box filters saved sessions (local or remote), and the server exposes the same search through `GET /api/sessions?q=<query>` (combinable with `cwd=...`). Searching reads the full session files so message contents are matched, not just titles.
 
 If no credentials are configured, interactive mode falls back to `mock/echo` with a notice. One-shot `run` fails with instructions instead (use `--model mock/echo` to try it offline).
 
@@ -234,7 +238,7 @@ Two workspace modes:
 - **Remote server** — connects to a `freecode serve` instance and uses its tools, including `bash`, in the server's workspace. When the page is served by a FreeCode server, the first run auto-detects and connects to it. Set a token in Settings if the server requires one, or open `/?server=http://host:4096&token=secret`. Ask-permission tools are denied unless **Auto-approve** is enabled (there is no interactive approval prompt in remote mode).
 - **Local browser** — the agent runs entirely in the browser against a private virtual workspace stored in `localStorage` (`freecode.workspace.v1`). File tools (`read`, `write`, `edit`, `glob`, `grep`) and `webfetch` work; `bash` is unavailable. Provider requests go directly from the browser to the provider, so the provider must allow CORS requests (Ollama: set `OLLAMA_ORIGINS=*`; OpenAI-compatible local servers such as LM Studio/vLLM usually support CORS). With the bundled `mock/echo` provider this works fully offline. Set **Title model** in Settings to generate session titles with a smaller model on the same provider.
 
-URL parameters: `?mode=local` or `?mode=remote` force a mode, and `?server=<url>&token=<token>` pre-configures a remote connection. Settings, API keys, sessions (`freecode.session.*`), and the virtual workspace are stored only in the browser's `localStorage`; **Settings → Clear local data** erases them. Local mode is limited by the browser's `localStorage` quota (a few MB), so it is best for small projects and experiments.
+URL parameters: `?mode=local` or `?mode=remote` force a mode, and `?server=<url>&token=<token>` pre-configures a remote connection. The sidebar search box filters sessions from the local store or the remote server; clearing it restores the full list. Settings, API keys, sessions (`freecode.session.*`), and the virtual workspace are stored only in the browser's `localStorage`; **Settings → Clear local data** erases them. Local mode is limited by the browser's `localStorage` quota (a few MB), so it is best for small projects and experiments.
 
 **Installing as an app.** On Android/Chrome, iOS/Safari, and desktop Chrome/Edge, use the browser's *Install app* / *Add to Home Screen* action. Service workers and installability require a secure context: `http://localhost` and `http://127.0.0.1` are treated as secure, but a LAN address such as `http://192.168.1.10:4096` is not. To use the PWA over a LAN or the internet, put the server behind HTTPS (for example a Caddy or nginx reverse proxy with a TLS certificate) and forward to `127.0.0.1:4096`. In plain HTTP on a LAN the web UI still works in the browser tab; it just cannot register the service worker.
 
@@ -248,7 +252,7 @@ All endpoints except `/health` and the static web app require `Authorization: Be
 | `GET /api/info` | Server name/version, workspace `cwd`, default model, model options, `features` (`web`, `streaming`, `mcp` enabled server count) |
 | `GET /api/models` | Model options with availability and default marker |
 | `GET /api/tools` | Tool definitions exposed to the model (including `task` and connected MCP tools) |
-| `GET /api/sessions[?cwd=...]` | Session summaries (newest first) |
+| `GET /api/sessions[?cwd=...&q=...]` | Session summaries (newest first); `cwd` filters by workspace, `q` searches metadata and message/tool contents |
 | `POST /api/sessions` | Create a session: `{ title?, model?, cwd? }` (`cwd` must exist) |
 | `GET /api/sessions/:id` | Load a full session |
 | `DELETE /api/sessions/:id` | Delete a session |
@@ -289,7 +293,7 @@ npm install              # install dev dependencies
 npm run dev -- --model mock/echo "hi"   # run the CLI directly from TypeScript sources
 npm run typecheck        # npx tsc --noEmit (src + test)
 npm run build            # tsc -p tsconfig.build.json + esbuild web bundle into dist/web
-npm test                 # node --test on test/*.test.ts (122 tests)
+npm test                 # node --test on test/*.test.ts (126 tests)
 npm run test:coverage    # Node's built-in coverage reporter
 npm run smoke:web        # headless Chrome end-to-end check of the web UI/PWA
 ```
@@ -317,7 +321,7 @@ test/          Node test runner suites (unit, HTTP/SSE server e2e, CLI subproces
 ### Not yet implemented
 
 - Context compaction: long sessions are never automatically summarized or compacted (`smallModel` is only used for session titles).
-- LSP diagnostics, image/multimodal input, session search, and provider-side model discovery (`freecode models` uses built-in presets plus configured `models`/`defaultModel`).
+- LSP diagnostics, image/multimodal input, and provider-side model discovery (`freecode models` uses built-in presets plus configured `models`/`defaultModel`).
 - MCP resources/prompts and server-initiated requests (sampling, roots, elicitation) — only MCP tools are supported, and incoming server requests are declined.
 - Native iOS/Android apps — mobile support is the PWA (local browser mode) plus the Node CLI/server on Android via Termux.
 
