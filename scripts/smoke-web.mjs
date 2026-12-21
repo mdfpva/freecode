@@ -579,10 +579,29 @@ async function main() {
       10_000,
       "remote session replay",
     );
+    // Session search filters the sidebar by message content and clears back to all sessions.
+    await page.fill("#session-search", "definitely-not-present");
+    await page.waitFor(
+      `document.getElementById("session-list").textContent.includes('No sessions match')`,
+      5_000,
+      "remote session search empty state",
+    );
+    await page.fill("#session-search", "chrome remote");
+    await page.waitFor(
+      `document.getElementById("session-list").textContent.includes("hello from chrome remote")`,
+      5_000,
+      "remote session search match",
+    );
+    await page.fill("#session-search", "");
     // New chat resets to the empty state.
     await page.click("#btn-new-session");
     await page.waitFor(`!!document.querySelector(".empty-state")`, 5_000, "new chat empty state");
-    log("   remote prompt, persistence, replay, and new chat OK");
+    await page.waitFor(
+      `document.getElementById("session-list").textContent.includes("hello from chrome remote")`,
+      5_000,
+      "session search cleared",
+    );
+    log("   remote prompt, persistence, replay, search, and new chat OK");
 
     /* ----------------------------- Scenario B: local ---------------------------- */
     log("B. local browser workspace mode (?mode=local)");
