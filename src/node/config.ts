@@ -74,6 +74,9 @@ function validateConfig(config: unknown, filePath: string): FreeCodeConfig {
   if (record.model !== undefined && typeof record.model !== "string") {
     throw new Error(`Config file ${filePath}: "model" must be a string`);
   }
+  if (record.smallModel !== undefined && typeof record.smallModel !== "string") {
+    throw new Error(`Config file ${filePath}: "smallModel" must be a string`);
+  }
   if (record.provider !== undefined) {
     if (typeof record.provider !== "object" || record.provider === null || Array.isArray(record.provider)) {
       throw new Error(`Config file ${filePath}: "provider" must be an object`);

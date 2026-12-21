@@ -7,6 +7,7 @@ export interface WebSettings {
   providerId: string;
   providerType: "openai" | "anthropic" | "mock";
   modelId: string;
+  smallModel: string;
   baseURL: string;
   apiKey: string;
   serverUrl: string;
@@ -22,6 +23,7 @@ export const DEFAULT_SETTINGS: WebSettings = {
   providerId: "mock",
   providerType: "mock",
   modelId: "echo",
+  smallModel: "",
   baseURL: "",
   apiKey: "",
   serverUrl: "",
@@ -114,6 +116,7 @@ export function loadSettings(): WebSettings {
     }
     for (const key of [
       "modelId",
+      "smallModel",
       "baseURL",
       "apiKey",
       "serverUrl",
@@ -147,10 +150,13 @@ export function buildLocalConfig(settings: WebSettings): FreeCodeConfig {
   const providerEntry: Record<string, unknown> = { type: settings.providerType };
   if (settings.baseURL.trim()) providerEntry.baseURL = settings.baseURL.trim();
   if (settings.apiKey.trim()) providerEntry.apiKey = settings.apiKey.trim();
-  return {
+  const config: FreeCodeConfig = {
     model: localModelRef(settings),
     provider: { [providerId]: providerEntry },
   };
+  const smallModel = settings.smallModel.trim();
+  if (smallModel) config.smallModel = `${providerId}/${smallModel}`;
+  return config;
 }
 
 export function validateLocalSettings(settings: WebSettings): void {

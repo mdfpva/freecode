@@ -302,7 +302,7 @@ async function commandRun(
     env,
     modelRef,
   });
-  for (const warning of runtime.mcpWarnings) {
+  for (const warning of runtime.warnings) {
     process.stderr.write(`Warning: ${warning}\n`);
   }
   let session = existing;
@@ -328,6 +328,7 @@ async function commandRun(
         permission: loaded.config.permission,
         autoApprove,
         planMode: parsed.plan,
+        titleModel: runtime.titleModel,
         onEvent: printer.onEvent,
         saveSession: (updated) => store.save(updated),
       },
@@ -373,7 +374,7 @@ async function commandInteractive(
     process.stderr.write(`Error: ${errorText(error)}\n`);
     return 1;
   }
-  for (const warning of runtime.mcpWarnings) {
+  for (const warning of runtime.warnings) {
     process.stderr.write(`Warning: ${warning}\n`);
   }
 

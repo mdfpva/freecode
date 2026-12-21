@@ -4,6 +4,7 @@ import type { FreeCodeConfig } from "../core/config.ts";
 import type { ResolvedModel } from "../core/config.ts";
 import { resolveModel } from "../core/config.ts";
 import type { InstructionFile, Provider } from "../core/types.ts";
+import type { AgentTitleModel } from "../core/agent.ts";
 import { createProvider } from "../core/provider/index.ts";
 import { ToolRegistry, createCoreToolRegistry } from "../core/tools/registry.ts";
 import { createSubagentTool } from "../core/tools/subagent.ts";
@@ -36,8 +37,12 @@ export interface NodeRuntime extends NodeTooling {
   systemPrompt: string;
   model: ResolvedModel;
   provider: Provider;
+  /** Optional model used for generated session titles (`config.smallModel`). */
+  titleModel?: AgentTitleModel;
   /** Non-fatal MCP connection problems to show to the user. */
   mcpWarnings: string[];
+  /** All non-fatal startup warnings (MCP plus optional models). */
+  warnings: string[];
   /** Closes MCP server connections (safe to call more than once). */
   close: () => Promise<void>;
 }
@@ -55,8 +60,22 @@ export async function createNodeRuntime(options: {
   const provider = createProvider(model.providerConfig);
   const tooling = createNodeTooling(cwd);
   const mcp = await connectMcpServers(config.mcp, { env, cwd });
+  const warnings = [...mcp.warnings];
   try {
     for (const tool of mcp.tools) tooling.tools.register(tool);
+    let titleModel: AgentTitleModel | undefined;
+    if (config.smallModel?.trim()) {
+      try {
+        const resolvedTitle = resolveModel(config, config.smallModel, env);
+        titleModel = {
+          provider: createProvider(resolvedTitle.providerConfig),
+          model: resolvedTitle.model,
+        };
+      } catch (error) {
+        const reason = error instanceof Error ? error.message : String(error);
+        warnings.push(`smallModel "${config.smallModel}" unavailable: ${reason}`);
+      }
+    }
     const instructions = await loadInstructions(cwd, config.instructions ?? [], env);
     const systemPrompt = buildSystemPrompt({
       cwd,
@@ -85,7 +104,9 @@ export async function createNodeRuntime(options: {
       systemPrompt,
       model,
       provider,
+      titleModel,
       mcpWarnings: mcp.warnings,
+      warnings,
       close: mcp.close,
     };
   } catch (error) {

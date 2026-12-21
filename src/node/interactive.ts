@@ -171,7 +171,7 @@ export async function runInteractive(options: InteractiveOptions): Promise<numbe
                 await runtime.close();
                 runtime = nextRuntime;
                 currentModelRef = runtime.model.ref;
-                for (const warning of runtime.mcpWarnings) {
+                for (const warning of runtime.warnings) {
                   process.stderr.write(`Warning: ${warning}\n`);
                 }
               } catch (error) {
@@ -203,7 +203,7 @@ export async function runInteractive(options: InteractiveOptions): Promise<numbe
             currentModelRef = runtime.model.ref;
             session.model = currentModelRef;
             await store.save(session);
-            for (const warning of runtime.mcpWarnings) {
+            for (const warning of runtime.warnings) {
               process.stderr.write(`Warning: ${warning}\n`);
             }
             output.write(`${style.dim("Model set to")} ${style.cyan(currentModelRef)}\n`);
@@ -294,6 +294,7 @@ export async function runInteractive(options: InteractiveOptions): Promise<numbe
           autoApprove,
           planMode,
           askPermission,
+          titleModel: runtime.titleModel,
           onEvent,
           saveSession: (updated) => store.save(updated),
           signal: controller.signal,

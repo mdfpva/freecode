@@ -202,6 +202,20 @@
             <datalist id="model-options"></datalist>
           </label>
           <label class="field">
+            <span class="field-label">Title model (optional)</span>
+            <input
+              id="set-smallmodel"
+              class="text-input"
+              type="text"
+              list="model-options"
+              placeholder="e.g. gpt-4o-mini"
+              autocomplete="off"
+              autocapitalize="off"
+              spellcheck="false"
+            />
+            <span class="field-hint">Same provider; generates concise session titles for new sessions.</span>
+          </label>
+          <label class="field">
             <span class="field-label">Base URL</span>
             <input
               id="set-baseurl"

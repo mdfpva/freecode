@@ -62,6 +62,14 @@ export async function runLocalAgent(options: LocalRunOptions): Promise<AgentRunR
   );
 
   if (!session.cwd) session.cwd = BROWSER_WORKSPACE_CWD;
+  let titleModel: { provider: Provider; model: string } | undefined;
+  if (config.smallModel) {
+    const titleResolved = resolveModel(config, config.smallModel, {});
+    titleModel = {
+      provider: createProvider(titleResolved.providerConfig),
+      model: titleResolved.model,
+    };
+  }
   return await runAgent(
     {
       provider,
@@ -75,6 +83,7 @@ export async function runLocalAgent(options: LocalRunOptions): Promise<AgentRunR
       autoApprove: settings.autoApprove,
       planMode: settings.planMode,
       askPermission: options.askPermission,
+      titleModel,
       onEvent: options.onEvent,
       saveSession: options.saveSession,
       signal: options.signal,

@@ -16,7 +16,13 @@ import type {
 import type { ToolRegistry } from "./tools/registry.ts";
 import { effectivePermission } from "./permissions.ts";
 import { appendSessionMessage, deriveTitle } from "./session.ts";
+import { generateSessionTitle } from "./title.ts";
 import { isAbortError, throwIfAborted } from "./abort.ts";
+
+export interface AgentTitleModel {
+  provider: Provider;
+  model: string;
+}
 
 export interface AgentRunOptions {
   provider: Provider;
@@ -30,6 +36,8 @@ export interface AgentRunOptions {
   autoApprove?: boolean;
   planMode?: boolean;
   askPermission?: (request: PermissionRequest) => Promise<boolean>;
+  /** Optional model used to replace the first prompt's derived session title with a concise generated title. */
+  titleModel?: AgentTitleModel;
   onEvent?: (event: AgentEvent) => void | Promise<void>;
   saveSession?: (session: Session) => Promise<void>;
   signal?: AbortSignal;
@@ -95,7 +103,8 @@ export async function runAgent(options: AgentRunOptions, prompt: string): Promis
 
   const userMessage: ChatMessage = { role: "user", content: prompt };
   appendSessionMessage(session, userMessage);
-  if (session.title === "New session") session.title = deriveTitle(prompt);
+  const autoTitle = session.title === "New session";
+  if (autoTitle) session.title = deriveTitle(prompt);
   await emit({ type: "user-message", message: userMessage });
   await save();
 
@@ -290,6 +299,16 @@ export async function runAgent(options: AgentRunOptions, prompt: string): Promis
     await emit({ type: "step-finish", step, finishReason, usage });
   }
 
+  if (autoTitle && options.titleModel && !aborted && !options.signal?.aborted) {
+    const generated = await generateSessionTitle({
+      provider: options.titleModel.provider,
+      model: options.titleModel.model,
+      prompt,
+      assistantText: finalText,
+      signal: options.signal,
+    });
+    if (generated) session.title = generated;
+  }
   await save();
   await emit({ type: "done", session, finalText, stoppedReason });
   return { session, finalText, stoppedReason };

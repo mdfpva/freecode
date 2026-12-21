@@ -92,6 +92,7 @@ const settingsLocalSection = byId<HTMLDivElement>("settings-local");
 const settingsRemoteSection = byId<HTMLDivElement>("settings-remote");
 const providerSelect = byId<HTMLSelectElement>("set-provider");
 const modelInput = byId<HTMLInputElement>("set-model");
+const smallModelInput = byId<HTMLInputElement>("set-smallmodel");
 const modelDatalist = byId<HTMLDataListElement>("model-options");
 const baseURLInput = byId<HTMLInputElement>("set-baseurl");
 const apiKeyInput = byId<HTMLInputElement>("set-apikey");
@@ -1251,6 +1252,7 @@ function fillSettingsForm(): void {
   const choice = getProviderChoice(settings.providerId);
   providerSelect.value = choice.id;
   modelInput.value = settings.modelId;
+  smallModelInput.value = settings.smallModel;
   baseURLInput.value = settings.baseURL;
   apiKeyInput.value = settings.apiKey;
   serverURLInput.value =
@@ -1609,6 +1611,7 @@ function bindEvents(): void {
     next.providerId = choice.id;
     next.providerType = choice.type;
     next.modelId = modelInput.value.trim();
+    next.smallModel = smallModelInput.value.trim();
     next.baseURL = baseURLInput.value.trim();
     next.apiKey = apiKeyInput.value.trim();
     next.serverUrl = serverURLInput.value.trim().replace(/\/+$/, "");
