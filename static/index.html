@@ -1,0 +1,310 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta
+      name="viewport"
+      content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content"
+    />
+    <title>FreeCode — free AI coding agent</title>
+    <meta
+      name="description"
+      content="FreeCode is a free, open-source (AGPL-3.0) AI coding agent that runs in your browser as an installable app on Android, iOS, and desktop, or connects to your own FreeCode server."
+    />
+    <meta name="color-scheme" content="dark light" />
+    <meta name="theme-color" content="#0b0f17" media="(prefers-color-scheme: dark)" />
+    <meta name="theme-color" content="#f6f8fb" media="(prefers-color-scheme: light)" />
+    <meta name="mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+    <meta name="apple-mobile-web-app-title" content="FreeCode" />
+    <link rel="manifest" href="./manifest.webmanifest" />
+    <link rel="icon" href="./icon.svg" type="image/svg+xml" />
+    <link rel="apple-touch-icon" href="./icon-180.png" />
+    <link rel="stylesheet" href="./styles.css" />
+  </head>
+  <body>
+    <div id="app" class="app">
+      <header class="topbar">
+        <button id="btn-menu" class="icon-btn" type="button" aria-label="Toggle sessions" title="Sessions">
+          <svg viewBox="0 0 24 24" aria-hidden="true">
+            <path d="M4 6h16M4 12h16M4 18h16" />
+          </svg>
+        </button>
+        <div class="brand">
+          <img class="brand-logo" src="./icon.svg" alt="" width="26" height="26" />
+          <span class="brand-name">FreeCode</span>
+          <span id="mode-chip" class="chip mode-chip">Local</span>
+        </div>
+        <div class="topbar-spacer"></div>
+        <button id="btn-model" class="model-chip" type="button" title="Model">
+          <span class="model-dot" aria-hidden="true"></span>
+          <span id="model-chip-text">mock/echo</span>
+        </button>
+        <button id="btn-install" class="icon-btn" type="button" aria-label="Install app" title="Install app" hidden>
+          <svg viewBox="0 0 24 24" aria-hidden="true">
+            <path d="M12 3v12m0 0l-4-4m4 4l4-4M5 21h14" />
+          </svg>
+        </button>
+        <button id="btn-files" class="icon-btn" type="button" aria-label="Workspace files" title="Workspace files">
+          <svg viewBox="0 0 24 24" aria-hidden="true">
+            <path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V7z" />
+          </svg>
+        </button>
+        <button id="btn-settings" class="icon-btn" type="button" aria-label="Settings" title="Settings">
+          <svg viewBox="0 0 24 24" aria-hidden="true">
+            <circle cx="12" cy="12" r="3" />
+            <path
+              d="M19.4 15a1.7 1.7 0 0 0 .34 1.87l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.7 1.7 0 0 0-1.87-.34 1.7 1.7 0 0 0-1.03 1.56V21a2 2 0 1 1-4 0v-.09a1.7 1.7 0 0 0-1.11-1.56 1.7 1.7 0 0 0-1.87.34l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.7 1.7 0 0 0 .34-1.87 1.7 1.7 0 0 0-1.56-1.03H3a2 2 0 1 1 0-4h.09a1.7 1.7 0 0 0 1.56-1.11 1.7 1.7 0 0 0-.34-1.87l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.7 1.7 0 0 0 1.87.34h.08A1.7 1.7 0 0 0 10 3.09V3a2 2 0 1 1 4 0v.09a1.7 1.7 0 0 0 1.03 1.56 1.7 1.7 0 0 0 1.87-.34l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.7 1.7 0 0 0-.34 1.87v.08a1.7 1.7 0 0 0 1.56 1.03H21a2 2 0 1 1 0 4h-.09a1.7 1.7 0 0 0-1.51 1z"
+            />
+          </svg>
+        </button>
+      </header>
+
+      <div class="layout">
+        <aside id="sidebar" class="sidebar" aria-label="Sessions">
+          <div class="sidebar-head">
+            <button id="btn-new-session" class="btn primary wide" type="button">
+              <span aria-hidden="true">＋</span> New chat
+            </button>
+          </div>
+          <div class="sidebar-label">Recent sessions</div>
+          <div id="session-list" class="session-list"></div>
+          <div class="sidebar-foot">
+            <span id="storage-note" class="storage-note">Local workspace</span>
+            <span id="app-version" class="version-note"></span>
+          </div>
+        </aside>
+
+        <main class="chat">
+          <div id="messages" class="messages" role="log" aria-live="polite"></div>
+          <div class="composer-wrap">
+            <div id="permission-slot"></div>
+            <div class="composer-chips">
+              <button id="chip-auto" class="chip toggle" type="button" aria-pressed="false">Auto-approve</button>
+              <button id="chip-plan" class="chip toggle" type="button" aria-pressed="false">Plan mode</button>
+            </div>
+            <form id="composer" class="composer">
+              <textarea
+                id="prompt"
+                rows="1"
+                placeholder="Ask FreeCode to build, fix, or explain…"
+                autocomplete="off"
+                autocapitalize="sentences"
+                spellcheck="true"
+                enterkeyhint="send"
+                aria-label="Message"
+              ></textarea>
+              <button id="btn-send" class="send-btn" type="submit" aria-label="Send message" title="Send">
+                <svg viewBox="0 0 24 24" aria-hidden="true">
+                  <path d="M12 19V5m0 0l-6 6m6-6l6 6" />
+                </svg>
+              </button>
+              <button id="btn-stop" class="send-btn stop hidden" type="button" aria-label="Stop response" title="Stop">
+                <svg viewBox="0 0 24 24" aria-hidden="true">
+                  <rect x="7" y="7" width="10" height="10" rx="2" />
+                </svg>
+              </button>
+            </form>
+            <div id="composer-hint" class="composer-hint"></div>
+          </div>
+        </main>
+
+        <aside id="files-panel" class="files-panel" aria-label="Workspace files">
+          <div class="panel-head">
+            <span class="panel-title">Workspace</span>
+            <div class="panel-head-actions">
+              <button id="btn-new-file" class="icon-btn small" type="button" aria-label="New file" title="New file">
+                <svg viewBox="0 0 24 24" aria-hidden="true">
+                  <path d="M12 5v14M5 12h14" />
+                </svg>
+              </button>
+              <button id="btn-close-files" class="icon-btn small" type="button" aria-label="Close files panel" title="Close">
+                <svg viewBox="0 0 24 24" aria-hidden="true">
+                  <path d="M6 6l12 12M18 6L6 18" />
+                </svg>
+              </button>
+            </div>
+          </div>
+          <div id="files-list" class="files-list"></div>
+          <div id="file-editor" class="file-editor hidden" hidden>
+            <label class="field-label" for="file-name">File path</label>
+            <input
+              id="file-name"
+              class="text-input mono"
+              type="text"
+              placeholder="/notes.md"
+              autocomplete="off"
+              autocapitalize="off"
+              spellcheck="false"
+            />
+            <label class="field-label" for="file-content">Content</label>
+            <textarea
+              id="file-content"
+              class="file-content mono"
+              spellcheck="false"
+              autocomplete="off"
+              autocapitalize="off"
+            ></textarea>
+            <div class="file-actions">
+              <button id="btn-save-file" type="button" class="btn primary small">Save</button>
+              <button id="btn-delete-file" type="button" class="btn danger small">Delete</button>
+              <button id="btn-close-editor" type="button" class="btn small">Back</button>
+            </div>
+          </div>
+        </aside>
+      </div>
+    </div>
+
+    <div id="backdrop" class="backdrop" hidden></div>
+
+    <dialog id="settings-dialog" class="dialog" aria-labelledby="settings-title">
+      <form id="settings-form" class="dialog-card" novalidate>
+        <div class="dialog-head">
+          <h2 id="settings-title">Settings</h2>
+          <p class="dialog-sub">Choose where FreeCode runs and which model it uses.</p>
+        </div>
+
+        <div class="mode-switch" role="radiogroup" aria-label="Workspace mode">
+          <label class="mode-option">
+            <input type="radio" name="settings-mode" value="local" />
+            <span>
+              <strong>Local browser</strong>
+              <small>Private virtual workspace, works offline</small>
+            </span>
+          </label>
+          <label class="mode-option">
+            <input type="radio" name="settings-mode" value="remote" />
+            <span>
+              <strong>Remote server</strong>
+              <small>Connect to <code>freecode serve</code></small>
+            </span>
+          </label>
+        </div>
+
+        <div id="settings-local" class="settings-section">
+          <label class="field">
+            <span class="field-label">Provider</span>
+            <select id="set-provider" class="text-input"></select>
+          </label>
+          <label class="field">
+            <span class="field-label">Model ID</span>
+            <input
+              id="set-model"
+              class="text-input"
+              type="text"
+              list="model-options"
+              placeholder="e.g. echo"
+              autocomplete="off"
+              autocapitalize="off"
+              spellcheck="false"
+            />
+            <datalist id="model-options"></datalist>
+          </label>
+          <label class="field">
+            <span class="field-label">Base URL</span>
+            <input
+              id="set-baseurl"
+              class="text-input"
+              type="url"
+              placeholder="https://…"
+              autocomplete="off"
+              autocapitalize="off"
+              spellcheck="false"
+            />
+            <span id="baseurl-hint" class="field-hint"></span>
+          </label>
+          <label class="field">
+            <span id="apikey-label" class="field-label">API key</span>
+            <input
+              id="set-apikey"
+              class="text-input"
+              type="password"
+              placeholder="Paste API key"
+              autocomplete="off"
+              autocapitalize="off"
+              spellcheck="false"
+            />
+          </label>
+          <p id="provider-note" class="note"></p>
+          <p class="note subtle">
+            Local mode stores settings, keys, sessions, and workspace files only in this browser
+            (<code>localStorage</code>). Requests go directly from your browser to the provider, so the
+            provider must allow browser (CORS) requests. Bash is not available in local mode.
+          </p>
+        </div>
+
+        <div id="settings-remote" class="settings-section" hidden>
+          <label class="field">
+            <span class="field-label">Server URL</span>
+            <input
+              id="set-serverurl"
+              class="text-input"
+              type="url"
+              placeholder="http://localhost:4096"
+              autocomplete="off"
+              autocapitalize="off"
+              spellcheck="false"
+            />
+          </label>
+          <label class="field">
+            <span class="field-label">Access token (optional)</span>
+            <input
+              id="set-token"
+              class="text-input"
+              type="password"
+              placeholder="Bearer token"
+              autocomplete="off"
+              autocapitalize="off"
+              spellcheck="false"
+            />
+          </label>
+          <div class="connect-row">
+            <button id="btn-connect" class="btn small" type="button">Test connection</button>
+            <div id="remote-status" class="remote-status">Not connected.</div>
+          </div>
+          <label class="field">
+            <span class="field-label">Model</span>
+            <select id="set-remotemodel" class="text-input">
+              <option value="">Server default</option>
+            </select>
+            <span class="field-hint">Models come from the server's config and environment variables.</span>
+          </label>
+          <label class="field">
+            <span class="field-label">Working directory (optional)</span>
+            <input
+              id="set-remote-cwd"
+              class="text-input mono"
+              type="text"
+              placeholder="Server default working directory"
+              autocomplete="off"
+              autocapitalize="off"
+              spellcheck="false"
+            />
+          </label>
+          <p class="note subtle">
+            Remote sessions use the server's tools, including <code>bash</code>. Tools marked
+            <em>ask</em> are denied in remote mode unless <strong>Auto-approve</strong> is enabled above the
+            message box. Start a server with <code>freecode serve --host 0.0.0.0 --port 4096</code>.
+          </p>
+        </div>
+
+        <div id="settings-error" class="settings-error" role="alert" hidden></div>
+
+        <div class="dialog-foot">
+          <button type="button" id="btn-clear-data" class="btn danger ghost">Clear local data</button>
+          <span class="spacer"></span>
+          <button type="button" id="btn-cancel-settings" class="btn">Cancel</button>
+          <button type="submit" class="btn primary">Save</button>
+        </div>
+      </form>
+    </dialog>
+
+    <div id="toast" class="toast" role="status" aria-live="polite" hidden></div>
+
+    <noscript>
+      <div class="noscript">FreeCode's web app needs JavaScript enabled.</div>
+    </noscript>
+    <script type="module" src="./app.js"></script>
+  </body>
+</html>
