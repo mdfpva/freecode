@@ -1,0 +1,431 @@
+import { after, before, describe, it } from "node:test";
+import assert from "node:assert/strict";
+import { spawn } from "node:child_process";
+import fs from "node:fs/promises";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+import type { AgentEvent, Session, SessionSummary } from "../src/core/types.ts";
+import { VERSION } from "../src/version.ts";
+import {
+  makeTempDir,
+  readRequestBody,
+  removeTempDir,
+  startTestHttpServer,
+  sseChunk,
+} from "./helpers.ts";
+
+const cliPath = fileURLToPath(new URL("../src/cli.ts", import.meta.url));
+
+interface CliResult {
+  code: number | null;
+  signal: NodeJS.Signals | null;
+  stdout: string;
+  stderr: string;
+}
+
+const SENSITIVE_ENV_KEYS = [
+  "OPENAI_API_KEY",
+  "ANTHROPIC_API_KEY",
+  "OPENROUTER_API_KEY",
+  "DEEPSEEK_API_KEY",
+  "GROQ_API_KEY",
+  "MISTRAL_API_KEY",
+  "XAI_API_KEY",
+  "OLLAMA_HOST",
+  "OLLAMA_API_KEY",
+  "FREECODE_MODEL",
+  "FREECODE_AUTO",
+  "FREECODE_CONFIG",
+  "FREECODE_SERVER_TOKEN",
+  "FREECODE_HOST",
+  "FREECODE_PORT",
+  "FREECODE_CORS",
+];
+
+function cleanEnv(overrides: Record<string, string>): NodeJS.ProcessEnv {
+  const env: NodeJS.ProcessEnv = { ...process.env };
+  for (const key of SENSITIVE_ENV_KEYS) delete env[key];
+  env.FORCE_COLOR = "0";
+  env.NO_COLOR = "1";
+  Object.assign(env, overrides);
+  return env;
+}
+
+function runCli(
+  args: string[],
+  options: { cwd: string; env: NodeJS.ProcessEnv; stdin?: string; timeoutMs?: number },
+): Promise<CliResult> {
+  return new Promise((resolve, reject) => {
+    const child = spawn(process.execPath, [cliPath, ...args], {
+      cwd: options.cwd,
+      env: options.env,
+      stdio: ["pipe", "pipe", "pipe"],
+    });
+    let stdout = "";
+    let stderr = "";
+    const timer = setTimeout(() => {
+      child.kill("SIGKILL");
+      reject(new Error(`CLI timed out after ${options.timeoutMs ?? 20_000}ms: freecode ${args.join(" ")}`));
+    }, options.timeoutMs ?? 20_000);
+    child.stdout.setEncoding("utf8");
+    child.stderr.setEncoding("utf8");
+    child.stdout.on("data", (chunk: string) => {
+      stdout += chunk;
+    });
+    child.stderr.on("data", (chunk: string) => {
+      stderr += chunk;
+    });
+    child.on("error", (error) => {
+      clearTimeout(timer);
+      reject(error);
+    });
+    child.on("close", (code, signal) => {
+      clearTimeout(timer);
+      resolve({ code, signal, stdout, stderr });
+    });
+    child.stdin.end(options.stdin ?? "");
+  });
+}
+
+function parseNdjson(stdout: string): AgentEvent[] {
+  const events: AgentEvent[] = [];
+  for (const line of stdout.split("\n")) {
+    const trimmed = line.trim();
+    if (!trimmed) continue;
+    events.push(JSON.parse(trimmed) as AgentEvent);
+  }
+  return events;
+}
+
+describe("freecode CLI", () => {
+  let tempDir: string;
+  let projectDir: string;
+  let baseEnv: NodeJS.ProcessEnv;
+
+  before(async () => {
+    tempDir = await makeTempDir("freecode-cli-");
+    projectDir = path.join(tempDir, "project");
+    await fs.mkdir(projectDir, { recursive: true });
+    await fs.writeFile(path.join(projectDir, "notes.txt"), "line one\n", "utf8");
+    baseEnv = cleanEnv({
+      HOME: path.join(tempDir, "home"),
+      FREECODE_CONFIG_DIR: path.join(tempDir, "config"),
+      FREECODE_DATA_DIR: path.join(tempDir, "data"),
+    });
+  });
+
+  after(async () => {
+    await removeTempDir(tempDir);
+  });
+
+  it("prints version and help text", async () => {
+    const version = await runCli(["--version"], { cwd: projectDir, env: baseEnv });
+    assert.equal(version.code, 0);
+    assert.equal(version.stdout, `freecode ${VERSION}\n`);
+    assert.equal(version.stderr, "");
+
+    const versionCmd = await runCli(["version"], { cwd: projectDir, env: baseEnv });
+    assert.equal(versionCmd.code, 0);
+    assert.equal(versionCmd.stdout, `freecode ${VERSION}\n`);
+
+    const help = await runCli(["help"], { cwd: projectDir, env: baseEnv });
+    assert.equal(help.code, 0);
+    assert.match(help.stdout, /Usage:/);
+    assert.match(help.stdout, /freecode serve/);
+    assert.match(help.stdout, /mock\/echo/);
+
+    const badFlag = await runCli(["--definitely-not-a-flag"], { cwd: projectDir, env: baseEnv });
+    assert.equal(badFlag.code, 1);
+    assert.match(badFlag.stderr, /Unknown option: --definitely-not-a-flag/);
+    assert.match(badFlag.stderr, /freecode --help/);
+  });
+
+  it("lists models with readiness and marks the default", async () => {
+    const json = await runCli(["models", "--json"], { cwd: projectDir, env: baseEnv });
+    assert.equal(json.code, 0, json.stderr);
+    const data = JSON.parse(json.stdout) as {
+      models: Array<{ ref: string; available: boolean; isDefault: boolean; apiKeyEnv?: string }>;
+    };
+    const mock = data.models.find((model) => model.ref === "mock/echo");
+    assert.deepEqual(
+      { available: mock?.available, isDefault: mock?.isDefault },
+      { available: true, isDefault: false },
+    );
+    const openai = data.models.find((model) => model.ref === "openai/gpt-4.1");
+    assert.equal(openai?.available, false);
+    assert.equal(openai?.apiKeyEnv, "OPENAI_API_KEY");
+
+    const withKey = await runCli(["models", "--json"], {
+      cwd: projectDir,
+      env: { ...baseEnv, OPENAI_API_KEY: "sk-test" },
+    });
+    const withKeyData = JSON.parse(withKey.stdout) as {
+      models: Array<{ ref: string; available: boolean; isDefault: boolean }>;
+    };
+    assert.equal(withKeyData.models.find((model) => model.ref === "openai/gpt-4.1")?.available, true);
+    assert.equal(withKeyData.models.find((model) => model.ref === "openai/gpt-4.1")?.isDefault, true);
+
+    const human = await runCli(["models"], { cwd: projectDir, env: baseEnv });
+    assert.equal(human.code, 0);
+    assert.match(human.stdout, /mock\/echo/);
+    assert.match(human.stdout, /needs OPENAI_API_KEY/);
+  });
+
+  it("prints effective config with secrets redacted", async () => {
+    const configPath = path.join(tempDir, "explicit-config.json");
+    await fs.writeFile(
+      configPath,
+      JSON.stringify({
+        model: "mock/echo",
+        provider: {
+          openai: { apiKey: "sk-secret" },
+          custom: { type: "openai", baseURL: "http://127.0.0.1:9/v1", apiKey: "custom-secret" },
+        },
+        server: { token: "server-secret" },
+      }),
+      "utf8",
+    );
+    const result = await runCli(["config", "--config", configPath, "--json"], {
+      cwd: projectDir,
+      env: baseEnv,
+    });
+    assert.equal(result.code, 0, result.stderr);
+    const parsed = JSON.parse(result.stdout) as {
+      model?: string;
+      provider?: Record<string, { apiKey?: string; baseURL?: string }>;
+      server?: { token?: string };
+    };
+    assert.equal(parsed.model, "mock/echo");
+    assert.equal(parsed.provider?.openai?.apiKey, "***");
+    assert.equal(parsed.provider?.custom?.apiKey, "***");
+    assert.equal(parsed.provider?.custom?.baseURL, "http://127.0.0.1:9/v1");
+    assert.equal(parsed.server?.token, "***");
+    assert.doesNotMatch(result.stdout, /sk-secret|custom-secret|server-secret/);
+
+    const paths = await runCli(["config", "path"], { cwd: projectDir, env: baseEnv });
+    assert.equal(paths.code, 0);
+    assert.match(paths.stdout, /config dir:/);
+    assert.match(paths.stdout, /data dir:/);
+
+    const human = await runCli(["config"], { cwd: projectDir, env: baseEnv });
+    assert.equal(human.code, 0);
+    assert.match(human.stdout, /Config files:/);
+    assert.match(human.stdout, /none; using defaults/);
+  });
+
+  it("runs a one-shot prompt as NDJSON, persists sessions, and continues them", async () => {
+    const sessionId = "ses_cli_oneshot";
+    const first = await runCli(
+      ["run", "--model", "mock/echo", "--session", sessionId, "--json", "hello", "cli"],
+      { cwd: projectDir, env: baseEnv },
+    );
+    assert.equal(first.code, 0, first.stderr);
+    const events = parseNdjson(first.stdout);
+    assert.deepEqual(
+      events.map((event) => event.type),
+      ["user-message", "step-start", "text-delta", "assistant-message", "step-finish", "done"],
+    );
+    const done = events[events.length - 1];
+    assert.equal(done?.type, "done");
+    if (done?.type === "done") {
+      assert.equal(done.finalText, "Mock response: hello cli");
+      assert.equal(done.stoppedReason, "completed");
+      assert.equal(done.session.id, sessionId);
+      assert.equal(done.session.title, "hello cli");
+      assert.equal(done.session.messages.length, 2);
+    }
+
+    const listing = await runCli(["sessions", "list", "--json"], { cwd: projectDir, env: baseEnv });
+    assert.equal(listing.code, 0, listing.stderr);
+    const summaries = (JSON.parse(listing.stdout) as { sessions: SessionSummary[] }).sessions;
+    const summary = summaries.find((item) => item.id === sessionId);
+    assert.equal(summary?.title, "hello cli");
+    assert.equal(summary?.messageCount, 2);
+    assert.equal(summary?.model, "mock/echo");
+
+    // Continuing without --model must reuse the model stored on the session.
+    const second = await runCli(["run", "--session", sessionId, "--json", "follow up"], {
+      cwd: projectDir,
+      env: baseEnv,
+    });
+    assert.equal(second.code, 0, second.stderr);
+    const secondEvents = parseNdjson(second.stdout);
+    const secondDone = secondEvents[secondEvents.length - 1];
+    assert.equal(secondDone?.type, "done");
+    if (secondDone?.type === "done") {
+      assert.equal(secondDone.finalText, "Mock response: follow up");
+      assert.equal(secondDone.session.messages.length, 4);
+    }
+
+    const shown = await runCli(["sessions", "show", sessionId, "--json"], {
+      cwd: projectDir,
+      env: baseEnv,
+    });
+    assert.equal(shown.code, 0, shown.stderr);
+    const session = JSON.parse(shown.stdout) as Session;
+    assert.equal(session.id, sessionId);
+    assert.deepEqual(
+      session.messages.map((message) => message.role),
+      ["user", "assistant", "user", "assistant"],
+    );
+
+    const humanShow = await runCli(["sessions", "show", sessionId], { cwd: projectDir, env: baseEnv });
+    assert.equal(humanShow.code, 0);
+    assert.match(humanShow.stdout, /\[user\]/);
+    assert.match(humanShow.stdout, /Mock response: follow up/);
+
+    const deleted = await runCli(["sessions", "delete", sessionId], { cwd: projectDir, env: baseEnv });
+    assert.equal(deleted.code, 0);
+    assert.match(deleted.stdout, /Deleted session ses_cli_oneshot/);
+    const missing = await runCli(["sessions", "show", sessionId], { cwd: projectDir, env: baseEnv });
+    assert.equal(missing.code, 1);
+    assert.match(missing.stderr, /Session not found/);
+    const deleteAgain = await runCli(["sessions", "delete", sessionId], {
+      cwd: projectDir,
+      env: baseEnv,
+    });
+    assert.equal(deleteAgain.code, 1);
+  });
+
+  it("reads a prompt from stdin and prints plain text without --json", async () => {
+    const piped = await runCli(["run", "--model", "mock/echo", "--json"], {
+      cwd: projectDir,
+      env: baseEnv,
+      stdin: "from stdin\n",
+    });
+    assert.equal(piped.code, 0, piped.stderr);
+    const events = parseNdjson(piped.stdout);
+    const done = events[events.length - 1];
+    assert.equal(done?.type, "done");
+    if (done?.type === "done") assert.equal(done.finalText, "Mock response: from stdin");
+
+    const plain = await runCli(["run", "--model", "mock/echo", "plain prompt"], {
+      cwd: projectDir,
+      env: baseEnv,
+    });
+    assert.equal(plain.code, 0, plain.stderr);
+    assert.equal(plain.stdout, "Mock response: plain prompt\n");
+  });
+
+  it("fails with a clear message when no model is configured", async () => {
+    const result = await runCli(["run", "hello"], { cwd: projectDir, env: baseEnv });
+    assert.equal(result.code, 1);
+    assert.match(result.stderr, /No model configured/);
+    assert.match(result.stderr, /mock\/echo/);
+  });
+
+  it("runs tools end-to-end with a custom provider and --auto", async () => {
+    // A fake OpenAI-compatible endpoint that asks for a file write, then confirms.
+    const seenRequests: Array<Record<string, unknown>> = [];
+    const provider = await startTestHttpServer(async (req, res) => {
+      const body = JSON.parse(await readRequestBody(req)) as Record<string, unknown>;
+      seenRequests.push(body);
+      const messages = (body.messages ?? []) as Array<{ role?: string }>;
+      const hasToolResult = messages.some((message) => message.role === "tool");
+      res.writeHead(200, { "content-type": "text/event-stream" });
+      if (!hasToolResult) {
+        res.write(
+          sseChunk({
+            choices: [
+              {
+                delta: {
+                  tool_calls: [
+                    {
+                      index: 0,
+                      id: "call_cli_write",
+                      type: "function",
+                      function: {
+                        name: "write",
+                        arguments: JSON.stringify({
+                          path: "generated/hello.txt",
+                          content: "written by the CLI fake model\n",
+                        }),
+                      },
+                    },
+                  ],
+                },
+                finish_reason: "tool_calls",
+              },
+            ],
+          }),
+        );
+      } else {
+        res.write(sseChunk({ choices: [{ delta: { content: "Created generated/hello.txt." } }] }));
+        res.write(sseChunk({ choices: [{ delta: {}, finish_reason: "stop" }] }));
+      }
+      res.write("data: [DONE]\n\n");
+      res.end();
+    });
+    try {
+      const configPath = path.join(tempDir, "fake-provider.json");
+      await fs.writeFile(
+        configPath,
+        JSON.stringify({
+          model: "fake/test-model",
+          provider: {
+            fake: {
+              type: "openai",
+              baseURL: provider.url,
+              apiKey: "fake-key",
+              models: ["test-model"],
+            },
+          },
+        }),
+        "utf8",
+      );
+
+      const result = await runCli(["run", "--config", configPath, "--auto", "--json", "create the file"], {
+        cwd: projectDir,
+        env: baseEnv,
+      });
+      assert.equal(result.code, 0, result.stderr);
+      const events = parseNdjson(result.stdout);
+      const toolCall = events.find((event) => event.type === "tool-call");
+      assert.equal(toolCall?.type, "tool-call");
+      if (toolCall?.type === "tool-call") {
+        assert.equal(toolCall.call.name, "write");
+        assert.equal(toolCall.summary, "generated/hello.txt");
+      }
+      const toolResult = events.find((event) => event.type === "tool-result");
+      assert.equal(toolResult?.type, "tool-result");
+      if (toolResult?.type === "tool-result") {
+        assert.equal(toolResult.result.isError, undefined);
+        assert.match(toolResult.result.output, /Wrote 30 bytes to generated\/hello\.txt/);
+      }
+      const done = events[events.length - 1];
+      assert.equal(done?.type, "done");
+      if (done?.type === "done") {
+        assert.equal(done.finalText, "Created generated/hello.txt.");
+        assert.equal(done.stoppedReason, "completed");
+      }
+      const written = await fs.readFile(path.join(projectDir, "generated", "hello.txt"), "utf8");
+      assert.equal(written, "written by the CLI fake model\n");
+      assert.equal(seenRequests.length, 2);
+      assert.equal((seenRequests[0]?.model as string), "test-model");
+      // The system prompt should include project instructions context and the available bash tool.
+      const firstMessages = seenRequests[0]?.messages as Array<{ role: string; content?: string }>;
+      assert.equal(firstMessages[0]?.role, "system");
+      assert.match(firstMessages[0]?.content ?? "", /FreeCode/);
+      assert.match(firstMessages[0]?.content ?? "", /bash/);
+
+      // Plan mode blocks edits even when --auto is supplied.
+      await fs.rm(path.join(projectDir, "generated"), { recursive: true, force: true });
+      const planned = await runCli(
+        ["run", "--config", configPath, "--auto", "--plan", "--json", "try to write"],
+        { cwd: projectDir, env: baseEnv },
+      );
+      assert.equal(planned.code, 0, planned.stderr);
+      const plannedEvents = parseNdjson(planned.stdout);
+      const denied = plannedEvents.find((event) => event.type === "permission-denied");
+      assert.equal(denied?.type, "permission-denied");
+      if (denied?.type === "permission-denied") assert.match(denied.reason, /Plan mode/);
+      const exists = await fs
+        .stat(path.join(projectDir, "generated", "hello.txt"))
+        .then(() => true)
+        .catch(() => false);
+      assert.equal(exists, false);
+    } finally {
+      await provider.close();
+    }
+  });
+});
