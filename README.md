@@ -6,6 +6,7 @@ A free, open-source (AGPL-3.0), OpenCode-like AI coding agent that runs in the t
 - **Works everywhere** — Linux, macOS, and Windows terminals; a mobile-first web app / PWA for Android, iOS, and desktop; a local browser-only mode that works offline with the built-in demo model.
 - **Your choice of model** — Anthropic, OpenAI, OpenRouter, DeepSeek, Groq, Mistral, xAI, Ollama, any OpenAI- or Anthropic-compatible endpoint, or the offline `mock/echo` demo provider.
 - **Real coding tools** — `read`, `write`, `edit`, `glob`, `grep`, `webfetch`, and `bash` (Node only), with allow/ask/deny permissions, plan mode, and abortable runs.
+- **MCP servers** — connect local (stdio) and remote (Streamable HTTP) Model Context Protocol servers and expose their tools to the agent.
 - **Sessions that persist** — stored on disk in Node, in the API server, or in `localStorage` in the browser.
 
 > FreeCode is an independent implementation written from scratch. OpenCode and other coding agents are used only as behavioral references.
@@ -129,7 +130,7 @@ freecode models --json
 2. Project config: the nearest `freecode.json` found by walking up from the current directory.
 3. Explicit config: `--config <path>` or `FREECODE_CONFIG` replaces both of the above.
 
-`freecode config` shows the effective configuration (API keys and server tokens redacted as `***`); `freecode config path` prints the resolved config/data directories.
+`freecode config` shows the effective configuration (API keys, server tokens, and MCP `headers`/`env` values redacted as `***`); `freecode config path` prints the resolved config/data directories.
 
 See [`freecode.example.json`](./freecode.example.json) for a complete example. Supported fields:
 
@@ -143,9 +144,10 @@ See [`freecode.example.json`](./freecode.example.json) for a complete example. S
 | `agent.maxTokens` | `max_tokens` sent to providers |
 | `agent.systemPrompt` | Extra system prompt text appended to the built-in prompt |
 | `autoApprove` | Auto-approve `ask` permissions (same as `--auto` / `FREECODE_AUTO=1`) |
+| `mcp` | Map of MCP server name → `{ type, command, args, env, url, headers, enabled }` (see [MCP servers](#mcp-servers)) |
 | `server` | `{ host, port, cors, token }` defaults for `freecode serve` |
 
-`smallModel` and `mcp` are reserved in the config type but not wired up yet (see [Not yet implemented](#not-yet-implemented)).
+`smallModel` is reserved in the config type but not wired up yet.
 
 **Environment variables:** `ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, `OPENROUTER_API_KEY`, `DEEPSEEK_API_KEY`, `GROQ_API_KEY`, `MISTRAL_API_KEY`, `XAI_API_KEY`, `OLLAMA_API_KEY`, `OLLAMA_HOST`, `FREECODE_MODEL`, `FREECODE_AUTO`, `FREECODE_CONFIG`, `FREECODE_CONFIG_DIR`, `FREECODE_DATA_DIR`, `FREECODE_SERVER_TOKEN`, `FREECODE_HOST`, `FREECODE_PORT`, `FREECODE_CORS`, `FREECODE_SHELL`.
 
@@ -168,10 +170,46 @@ See [`freecode.example.json`](./freecode.example.json) for a complete example. S
 | `grep` | `read` | Search file contents by regular expression |
 | `webfetch` | `webfetch` | Fetch an HTTP(S) URL and convert HTML to text |
 | `bash` | `bash` | Run a shell command in the workspace (Node CLI/server only, not browser local mode) |
+| `mcp_<server>_<tool>` | `mcp` | Tools discovered from configured MCP servers (Node CLI/server only) |
 
 Workspace file tools operate on logical POSIX paths rooted at `/` for the workspace directory (`src/core/path.ts`); the Node filesystem adapter rejects paths and symlinks that escape the workspace root. The `bash` tool runs in the workspace directory with your user's full privileges and is **not sandboxed** — use permissions and plan mode deliberately. On Unix it uses bash/sh, on Windows `cmd` (override with `FREECODE_SHELL`), and it kills the process tree on timeout (default 120 s, max 600 s) or abort.
 
-Default permissions are `read: allow` and `edit`, `bash`, `webfetch`, `mcp`: `ask`. A rule can target a kind or a specific tool name (`"write": "deny"`). `--auto` turns `ask` into `allow` but never overrides `deny`. `--plan` denies `edit`, `bash`, and `mcp` outright, even with `--auto`.
+Default permissions are `read: allow` and `edit`, `bash`, `webfetch`, `mcp`: `ask`. A rule can target a kind or a specific tool name (`"write": "deny"`, `"mcp_github_search": "allow"`). `--auto` turns `ask` into `allow` but never overrides `deny`. `--plan` denies `edit`, `bash`, and `mcp` outright, even with `--auto`.
+
+## MCP servers
+
+FreeCode can connect to [Model Context Protocol](https://modelcontextprotocol.io) servers and register their tools as `mcp_<server>_<tool>` (for example `mcp_filesystem_read_file`). Each discovered tool advertises the server's JSON Schema and uses the `mcp` permission kind: the default is `ask` (denied in non-interactive runs unless `--auto` is passed), and `--plan` blocks all MCP tools. MCP support is available in the Node CLI, interactive mode, and server; browser local mode has no MCP client.
+
+Configure servers under `mcp` in `freecode.json` (or the global config):
+
+```json
+{
+  "mcp": {
+    "filesystem": {
+      "type": "local",
+      "command": "npx",
+      "args": ["-y", "@modelcontextprotocol/server-filesystem", "/path/to/project"],
+      "env": { "MCP_LOG_LEVEL": "info" }
+    },
+    "docs": {
+      "type": "remote",
+      "url": "https://mcp.example.com/mcp",
+      "headers": { "Authorization": "Bearer ${MCP_TOKEN}" }
+    },
+    "disabled-server": {
+      "command": "node",
+      "args": ["server.js"],
+      "enabled": false
+    }
+  }
+}
+```
+
+- **`local` (stdio)** — `command` is a program name/path or an array `[program, ...initialArgs]` (an array keeps paths with spaces intact); `args` are appended; `env` is merged over the current environment; the server runs in the workspace directory. `${VAR}` references in `command`, `args`, `env`, `url`, and `headers` are expanded from the environment. On Windows local servers are launched through the shell so `npx`/`.cmd` shims work. Servers are shut down gracefully on EOF first, then their process group is terminated.
+- **`remote` (Streamable HTTP)** — FreeCode sends JSON-RPC requests via HTTP `POST` (`Accept: application/json, text/event-stream`), handles JSON and SSE responses, tracks the `mcp-session-id` header, and sends `DELETE` when closing. `type` may be omitted when `url` is present.
+- **`enabled: false`** skips a server without deleting its config.
+
+At startup FreeCode performs the MCP `initialize` handshake (20 s timeout), lists tools (following pagination), and adds them to the tool registry. A server that is missing, crashes, returns an error, or times out produces a non-fatal warning on stderr (`Warning: MCP server "<name>" unavailable: ...`) and never blocks the agent or other servers. `GET /api/tools` and `GET /api/info` (`features.mcp` = number of enabled servers) reflect configured MCP tools. Server-initiated requests (such as sampling) are declined with a JSON-RPC "method not supported" error.
 
 ## Web UI / PWA (desktop, Android, iOS)
 
@@ -198,9 +236,9 @@ All endpoints except `/health` and the static web app require `Authorization: Be
 | Method & path | Description |
 | --- | --- |
 | `GET /health` | Unauthenticated health check `{ status, name, version }` |
-| `GET /api/info` | Server name/version, workspace `cwd`, default model, model options |
+| `GET /api/info` | Server name/version, workspace `cwd`, default model, model options, `features` (`web`, `streaming`, `mcp` enabled server count) |
 | `GET /api/models` | Model options with availability and default marker |
-| `GET /api/tools` | Tool definitions exposed to the model |
+| `GET /api/tools` | Tool definitions exposed to the model (including connected MCP tools) |
 | `GET /api/sessions[?cwd=...]` | Session summaries (newest first) |
 | `POST /api/sessions` | Create a session: `{ title?, model?, cwd? }` (`cwd` must exist) |
 | `GET /api/sessions/:id` | Load a full session |
@@ -233,6 +271,7 @@ Node.js cannot run on iOS, so use the web app/PWA in Safari (or Chrome/Edge on i
 - `freecode serve` binds to `127.0.0.1` by default. Use `--host 0.0.0.0` only with `--token` (or `FREECODE_SERVER_TOKEN`) on networks you trust, and prefer HTTPS in front of it for remote access.
 - Browser local mode stores provider API keys and conversation data in `localStorage`; anyone with access to that browser profile (or a script injected into the page) can read them. Clear local data when using shared devices.
 - `webfetch` lets the model make outbound HTTP requests from the machine running the agent.
+- MCP servers run with your user's privileges. Local servers are arbitrary programs launched whenever a Node agent runtime is created (`run`, interactive sessions, `serve` prompts, and `/api/tools`; `freecode models`, `config`, and `sessions` do not start them), and remote servers receive whatever headers you configure. Only enable servers you trust; MCP tool calls still respect `mcp` permissions and plan mode.
 
 ## Development
 
@@ -241,7 +280,7 @@ npm install              # install dev dependencies
 npm run dev -- --model mock/echo "hi"   # run the CLI directly from TypeScript sources
 npm run typecheck        # npx tsc --noEmit (src + test)
 npm run build            # tsc -p tsconfig.build.json + esbuild web bundle into dist/web
-npm test                 # node --test on test/*.test.ts (97 tests)
+npm test                 # node --test on test/*.test.ts (109 tests)
 npm run test:coverage    # Node's built-in coverage reporter
 npm run smoke:web        # headless Chrome end-to-end check of the web UI/PWA
 ```
@@ -259,17 +298,18 @@ Source layout:
 
 ```
 src/core/      Environment-agnostic agent: paths, glob, SSE, providers, tools, VFS, permissions, config, agent loop
-src/node/      Node CLI, interactive REPL, HTTP/SSE server, real filesystem adapter, bash tool, config/instructions/session stores
+src/node/      Node CLI, interactive REPL, HTTP/SSE server, real filesystem adapter, bash tool, MCP client, config/instructions/session stores
 src/web/       Browser client: settings, localStorage stores, virtual workspace, local agent, remote API client, DOM UI
 static/        index.html, styles.css, app icons, manifest, service worker (copied to dist/web by the build)
 scripts/       build-web.mjs (esbuild bundle + copy static), smoke-web.mjs (headless Chrome smoke test), make-icons.py
-test/          Node test runner suites (unit, HTTP/SSE server e2e, CLI subprocess, web helpers)
+test/          Node test runner suites (unit, HTTP/SSE server e2e, CLI subprocess, MCP fake servers, web helpers); fixtures/ holds test-only MCP server scripts
 ```
 
 ### Not yet implemented
 
-- MCP servers (`mcp` config field, permission kind, and plan-mode handling exist, but there is no MCP client yet).
-- Subagents, LSP diagnostics, image/multimodal input, session compaction/search, and provider-side model discovery (`freecode models` uses built-in presets plus configured `models`/`defaultModel`).
+- `smallModel` is reserved but unused; there is no automatic session-title summarization or context compaction.
+- Subagents, LSP diagnostics, image/multimodal input, session search, and provider-side model discovery (`freecode models` uses built-in presets plus configured `models`/`defaultModel`).
+- MCP resources/prompts and server-initiated requests (sampling, roots, elicitation) — only MCP tools are supported, and incoming server requests are declined.
 - Native iOS/Android apps — mobile support is the PWA (local browser mode) plus the Node CLI/server on Android via Termux.
 
 ## License

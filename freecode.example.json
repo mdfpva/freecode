@@ -20,6 +20,23 @@
     "write": "allow"
   },
   "instructions": ["docs/CONTRIBUTING.md", "packages/*/AGENTS.md"],
+  "mcp": {
+    "filesystem": {
+      "type": "local",
+      "command": "npx",
+      "args": ["-y", "@modelcontextprotocol/server-filesystem", "/path/to/project"],
+      "env": {
+        "MCP_LOG_LEVEL": "info"
+      }
+    },
+    "remote-docs": {
+      "type": "remote",
+      "url": "https://mcp.example.com/mcp",
+      "headers": {
+        "Authorization": "Bearer ${MCP_TOKEN}"
+      }
+    }
+  },
   "agent": {
     "maxSteps": 24,
     "maxTokens": 8192,
