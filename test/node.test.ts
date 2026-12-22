@@ -293,6 +293,48 @@ describe("paths and config loading", () => {
         () => loadConfig({ cwd: dir, configPath: badAuto, env }),
         /"autoApprove" must be a boolean/,
       );
+      const badAccounts = path.join(dir, "accounts.json");
+      await writeFileEnsured(
+        badAccounts,
+        JSON.stringify({ provider: { openai: { accounts: [{ apiKey: "k", label: 3 }] } } }),
+      );
+      await assert.rejects(
+        () => loadConfig({ cwd: dir, configPath: badAccounts, env }),
+        /provider\.openai\.accounts\[0\]\.label must be a string/,
+      );
+      const badAccountsShape = path.join(dir, "accounts-shape.json");
+      await writeFileEnsured(
+        badAccountsShape,
+        JSON.stringify({ provider: { openai: { accounts: "nope" } } }),
+      );
+      await assert.rejects(
+        () => loadConfig({ cwd: dir, configPath: badAccountsShape, env }),
+        /provider\.openai\.accounts must be an array/,
+      );
+      const badProviderType = path.join(dir, "provider-type.json");
+      await writeFileEnsured(
+        badProviderType,
+        JSON.stringify({ provider: { local: { type: "weird", baseURL: "http://x" } } }),
+      );
+      await assert.rejects(
+        () => loadConfig({ cwd: dir, configPath: badProviderType, env }),
+        /provider\.local\.type must be/,
+      );
+      const goodAccounts = path.join(dir, "good-accounts.json");
+      await writeFileEnsured(
+        goodAccounts,
+        JSON.stringify({
+          provider: {
+            openai: {
+              apiKey: "primary",
+              accounts: [{ label: "work", apiKey: "secondary" }, { apiKeyEnv: "OPENAI_ALT" }],
+            },
+          },
+        }),
+      );
+      const loadedAccounts = await loadConfig({ cwd: dir, configPath: goodAccounts, env });
+      assert.equal(loadedAccounts.config.provider?.openai?.accounts?.length, 2);
+      assert.equal(loadedAccounts.config.provider?.openai?.accounts?.[0]?.label, "work");
     } finally {
       await removeTempDir(dir);
     }

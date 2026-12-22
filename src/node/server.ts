@@ -5,7 +5,7 @@ import { timingSafeEqual } from "node:crypto";
 import { fileURLToPath } from "node:url";
 import type { FreeCodeConfig } from "../core/config.ts";
 import { detectDefaultModel } from "../core/config.ts";
-import type { AgentEvent, Session } from "../core/types.ts";
+import type { AgentEvent, Provider, Session } from "../core/types.ts";
 import { runAgent } from "../core/agent.ts";
 import { compactSession } from "../core/compaction.ts";
 import { NAME, VERSION } from "../version.ts";
@@ -134,6 +134,8 @@ export async function startServer(options: ServerOptions = {}): Promise<RunningS
   const webRoot = hasEmbeddedWeb ? undefined : await findWebRoot();
   const hasWeb = hasEmbeddedWeb || Boolean(webRoot);
   const activeSessions = new Set<string>();
+  // Share provider instances so transparent account rotation persists across prompt requests.
+  const providerCache = new Map<string, Provider>();
 
   const corsHeaders: Record<string, string> = cors
     ? {
@@ -296,6 +298,7 @@ export async function startServer(options: ServerOptions = {}): Promise<RunningS
           config,
           env,
           modelRef,
+          providerCache,
         });
       } catch (error) {
         throw new HttpError(400, errorPayload(error));
@@ -414,6 +417,7 @@ export async function startServer(options: ServerOptions = {}): Promise<RunningS
           config,
           env,
           modelRef: session.model ?? undefined,
+          providerCache,
         });
       } catch (error) {
         throw new HttpError(400, errorPayload(error));

@@ -1,6 +1,6 @@
 import readline from "node:readline";
 import type { FreeCodeConfig } from "../core/config.ts";
-import type { AgentEvent, PermissionRequest, Session } from "../core/types.ts";
+import type { AgentEvent, PermissionRequest, Provider, Session } from "../core/types.ts";
 import type { SessionStore } from "../core/types.ts";
 import { runAgent } from "../core/agent.ts";
 import { compactSession } from "../core/compaction.ts";
@@ -43,6 +43,8 @@ export interface InteractiveOptions {
   autoApprove: boolean;
   planMode: boolean;
   style: Style;
+  /** Shared provider cache so account rotation survives /model and /open switches. */
+  providerCache?: Map<string, Provider>;
 }
 
 export async function runInteractive(options: InteractiveOptions): Promise<number> {
@@ -174,7 +176,13 @@ export async function runInteractive(options: InteractiveOptions): Promise<numbe
             session = loaded;
             if (loaded.model && loaded.model !== currentModelRef) {
               try {
-                const nextRuntime = await createNodeRuntime({ cwd, config, env, modelRef: loaded.model });
+                const nextRuntime = await createNodeRuntime({
+                  cwd,
+                  config,
+                  env,
+                  modelRef: loaded.model,
+                  providerCache: options.providerCache,
+                });
                 await runtime.close();
                 runtime = nextRuntime;
                 currentModelRef = runtime.model.ref;
@@ -204,7 +212,13 @@ export async function runInteractive(options: InteractiveOptions): Promise<numbe
               output.write(style.dim("Use /model provider/model to change. Custom model IDs are allowed.\n"));
               break;
             }
-            const nextRuntime = await createNodeRuntime({ cwd, config, env, modelRef: argument });
+            const nextRuntime = await createNodeRuntime({
+              cwd,
+              config,
+              env,
+              modelRef: argument,
+              providerCache: options.providerCache,
+            });
             await runtime.close();
             runtime = nextRuntime;
             currentModelRef = runtime.model.ref;

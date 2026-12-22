@@ -3,6 +3,13 @@ import assert from "node:assert/strict";
 import { AnthropicProvider } from "../src/core/provider/anthropic.ts";
 import { OpenAIProvider } from "../src/core/provider/openai.ts";
 import { ProviderError } from "../src/core/provider/errors.ts";
+import { KeyPoolProvider, createProvider, isKeyRotationError } from "../src/core/provider/index.ts";
+import { resolveProviderConfig } from "../src/core/config.ts";
+import type { Provider } from "../src/core/types.ts";
+import { runAgent } from "../src/core/agent.ts";
+import { createSession } from "../src/core/session.ts";
+import { createCoreToolRegistry } from "../src/core/tools/registry.ts";
+import { MemoryWorkspaceFs } from "../src/core/virtual-fs.ts";
 import type { ChatMessage, ToolDefinition } from "../src/core/types.ts";
 import {
   collect,
@@ -563,5 +570,227 @@ describe("AnthropicProvider", () => {
     } finally {
       await server.close();
     }
+  });
+});
+
+
+describe("multi-account key rotation", () => {
+  it("rotates to the next account before yielding events and preserves agent context", async () => {
+    const requests: Array<{ auth?: string; body: Record<string, unknown> }> = [];
+    let keyACalls = 0;
+    const server = await startTestHttpServer(async (req, res) => {
+      const raw = await readRequestBody(req);
+      const body = JSON.parse(raw) as Record<string, unknown>;
+      const auth = req.headers.authorization;
+      requests.push({ auth, body });
+      if (auth === "Bearer key-a") {
+        keyACalls++;
+        if (keyACalls === 1) {
+          // First agent step succeeds and asks for a tool call.
+          res.writeHead(200, { "content-type": "text/event-stream" });
+          res.write(
+            sseChunk({
+              choices: [
+                {
+                  delta: {
+                    tool_calls: [
+                      {
+                        index: 0,
+                        id: "call_read",
+                        type: "function",
+                        function: { name: "read", arguments: '{"path":"/a.txt"}' },
+                      },
+                    ],
+                  },
+                },
+              ],
+            }),
+          );
+          res.write(sseChunk({ choices: [{ delta: {}, finish_reason: "tool_calls" }] }));
+          res.end("data: [DONE]\n\n");
+          return;
+        }
+        res.writeHead(402, { "content-type": "application/json" });
+        res.end(JSON.stringify({ error: { message: "insufficient credits" } }));
+        return;
+      }
+      if (auth === "Bearer key-b") {
+        res.writeHead(200, { "content-type": "text/event-stream" });
+        res.write(sseChunk({ choices: [{ delta: { content: "finished with backup key" } }] }));
+        res.write(sseChunk({ choices: [{ delta: {}, finish_reason: "stop" }] }));
+        res.end("data: [DONE]\n\n");
+        return;
+      }
+      res.writeHead(401, { "content-type": "application/json" });
+      res.end(JSON.stringify({ error: { message: "unknown key" } }));
+    });
+    try {
+      const resolved = resolveProviderConfig(
+        {
+          provider: {
+            relay: {
+              type: "openai",
+              baseURL: server.url,
+              apiKey: "key-a",
+              accounts: [{ label: "backup", apiKey: "key-b" }],
+            },
+          },
+        },
+        "relay",
+        {},
+      );
+      let switched: { from: number; to: number; status?: number } | undefined;
+      const provider = createProvider(resolved, {
+        onAccountSwitch: (info) => {
+          switched = { from: info.from, to: info.to, status: info.error.status };
+        },
+      });
+      assert.ok(provider instanceof KeyPoolProvider);
+      assert.equal(provider.accounts.length, 2);
+      assert.equal(provider.accounts[1]?.label, "backup");
+
+      const workspace = new MemoryWorkspaceFs({ "/a.txt": "hello from the workspace" });
+      const tools = createCoreToolRegistry(workspace, { webFetch: false });
+      const session = createSession({ cwd: "/", model: "relay/test-model" });
+      const result = await runAgent(
+        {
+          provider,
+          model: "relay/test-model",
+          systemPrompt: "system",
+          tools,
+          session,
+          maxSteps: 4,
+        },
+        "read /a.txt",
+      );
+
+      assert.equal(result.stoppedReason, "completed");
+      assert.equal(result.finalText, "finished with backup key");
+      assert.deepEqual(
+        requests.map((request) => request.auth),
+        ["Bearer key-a", "Bearer key-a", "Bearer key-b"],
+      );
+      // The retried request after the 402 carries the full conversation, including the tool result.
+      const retried = requests[2]!;
+      assert.deepEqual(retried.body.messages, requests[1]!.body.messages);
+      const messages = retried.body.messages as Array<{ role: string; content?: unknown }>;
+      assert.equal(messages.some((message) => message.role === "user" && message.content === "read /a.txt"), true);
+      assert.equal(
+        messages.some((message) => message.role === "tool" && String(message.content).includes("hello from the workspace")),
+        true,
+      );
+      assert.deepEqual(switched, { from: 0, to: 1, status: 402 });
+      assert.equal(provider.activeAccountIndex, 1);
+      assert.equal(provider.accountAvailability()[0]?.unavailableUntil, Number.POSITIVE_INFINITY);
+      assert.deepEqual(
+        result.session.messages.map((message) => message.role),
+        ["user", "assistant", "tool", "assistant"],
+      );
+
+      // Subsequent requests start on the healthy account without touching the exhausted one.
+      const next = await collect(
+        provider.stream({
+          model: "test-model",
+          system: "",
+          messages: [{ role: "user", content: "next" }],
+          tools: [],
+        }),
+      );
+      assert.equal(next[0]?.type, "text");
+      assert.equal(requests[3]?.auth, "Bearer key-b");
+      assert.equal(provider.accountAvailability()[0]?.unavailableUntil, Number.POSITIVE_INFINITY);
+    } finally {
+      await server.close();
+    }
+  });
+
+  it("does not retry after partial output and reports errors when every account fails", async () => {
+    const request = {
+      model: "m",
+      system: "",
+      messages: [{ role: "user" as const, content: "hi" }],
+      tools: [],
+    };
+    let secondCalls = 0;
+    const partialThenError: Provider = {
+      id: "partial",
+      async *stream() {
+        yield { type: "text" as const, text: "partial" };
+        throw new ProviderError("quota exhausted mid-stream", 402);
+      },
+    };
+    const backup: Provider = {
+      id: "backup",
+      async *stream() {
+        secondCalls++;
+        yield { type: "text" as const, text: "should not be used" };
+        yield { type: "done" as const };
+      },
+    };
+    const partialPool = new KeyPoolProvider({
+      id: "relay",
+      accounts: [
+        { label: "primary", provider: partialThenError },
+        { label: "backup", provider: backup },
+      ],
+    });
+    const seen: unknown[] = [];
+    await assert.rejects(
+      async () => {
+        for await (const event of partialPool.stream(request)) seen.push(event);
+      },
+      /quota exhausted mid-stream/,
+    );
+    assert.deepEqual(seen, [{ type: "text", text: "partial" }]);
+    assert.equal(secondCalls, 0);
+
+    let now = 1_000;
+    let primaryCalls = 0;
+    let backupCalls = 0;
+    const rateLimited: Provider = {
+      id: "primary",
+      async *stream() {
+        primaryCalls++;
+        if (primaryCalls === 1) throw new ProviderError("rate limit", 429);
+        yield { type: "text" as const, text: "recovered" };
+        yield { type: "done" as const };
+      },
+    };
+    const alsoLimited: Provider = {
+      id: "backup",
+      async *stream() {
+        backupCalls++;
+        throw new ProviderError("rate limit too", 429);
+      },
+    };
+    const pool = new KeyPoolProvider({
+      id: "relay",
+      cooldownMs: 1_000,
+      now: () => now,
+      accounts: [
+        { label: "primary", provider: rateLimited },
+        { label: "backup", provider: alsoLimited },
+      ],
+    });
+    await assert.rejects(
+      () => collect(pool.stream(request)),
+      (error: unknown) => error instanceof ProviderError && error.status === 429,
+    );
+    assert.equal(primaryCalls, 1);
+    assert.equal(backupCalls, 1);
+    // All accounts are cooling down: the next call fails fast without issuing requests.
+    await assert.rejects(() => collect(pool.stream(request)), /All 2 accounts for provider "relay"/);
+    assert.equal(primaryCalls, 1);
+    assert.equal(backupCalls, 1);
+    now = 1_500;
+    await assert.rejects(() => collect(pool.stream(request)), /about 1s/);
+    now = 2_001;
+    const events = await collect(pool.stream(request));
+    assert.equal(primaryCalls, 2);
+    assert.equal(events[0]?.type, "text");
+    assert.equal(pool.activeAccountIndex, 0);
+    assert.equal(isKeyRotationError(new ProviderError("unauthorized", 401)), true);
+    assert.equal(isKeyRotationError(new ProviderError("server error", 500)), false);
+    assert.equal(isKeyRotationError(new Error("rate limit text")), false);
   });
 });

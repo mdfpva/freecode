@@ -20,6 +20,63 @@ function isStringRecord(value: unknown): value is Record<string, string> {
   return Object.values(value as Record<string, unknown>).every((item) => typeof item === "string");
 }
 
+const PROVIDER_TYPES = new Set(["openai", "anthropic", "mock"]);
+
+function validateProviderEntry(filePath: string, id: string, entry: unknown): void {
+  if (typeof entry !== "object" || entry === null || Array.isArray(entry)) {
+    throw new Error(`Config file ${filePath}: provider.${id} must be an object`);
+  }
+  const provider = entry as Record<string, unknown>;
+  if (
+    provider.type !== undefined &&
+    (typeof provider.type !== "string" || !PROVIDER_TYPES.has(provider.type))
+  ) {
+    throw new Error(
+      `Config file ${filePath}: provider.${id}.type must be "openai", "anthropic", or "mock"`,
+    );
+  }
+  for (const key of ["baseURL", "apiKey", "apiKeyEnv", "defaultModel"] as const) {
+    if (provider[key] !== undefined && typeof provider[key] !== "string") {
+      throw new Error(`Config file ${filePath}: provider.${id}.${key} must be a string`);
+    }
+  }
+  if (
+    provider.models !== undefined &&
+    (!Array.isArray(provider.models) ||
+      !provider.models.every((model) => typeof model === "string"))
+  ) {
+    throw new Error(`Config file ${filePath}: provider.${id}.models must be an array of strings`);
+  }
+  if (provider.headers !== undefined && !isStringRecord(provider.headers)) {
+    throw new Error(
+      `Config file ${filePath}: provider.${id}.headers must be an object of string values`,
+    );
+  }
+  if (provider.enabled !== undefined && typeof provider.enabled !== "boolean") {
+    throw new Error(`Config file ${filePath}: provider.${id}.enabled must be a boolean`);
+  }
+  if (provider.accounts !== undefined) {
+    if (!Array.isArray(provider.accounts)) {
+      throw new Error(`Config file ${filePath}: provider.${id}.accounts must be an array`);
+    }
+    provider.accounts.forEach((account, index) => {
+      if (typeof account !== "object" || account === null || Array.isArray(account)) {
+        throw new Error(
+          `Config file ${filePath}: provider.${id}.accounts[${index}] must be an object`,
+        );
+      }
+      const record = account as Record<string, unknown>;
+      for (const key of ["label", "apiKey", "apiKeyEnv"] as const) {
+        if (record[key] !== undefined && typeof record[key] !== "string") {
+          throw new Error(
+            `Config file ${filePath}: provider.${id}.accounts[${index}].${key} must be a string`,
+          );
+        }
+      }
+    });
+  }
+}
+
 function validateMcpServer(filePath: string, name: string, entry: unknown): void {
   if (typeof entry !== "object" || entry === null || Array.isArray(entry)) {
     throw new Error(`Config file ${filePath}: mcp.${name} must be an object`);
@@ -80,6 +137,9 @@ function validateConfig(config: unknown, filePath: string): FreeCodeConfig {
   if (record.provider !== undefined) {
     if (typeof record.provider !== "object" || record.provider === null || Array.isArray(record.provider)) {
       throw new Error(`Config file ${filePath}: "provider" must be an object`);
+    }
+    for (const [id, entry] of Object.entries(record.provider as Record<string, unknown>)) {
+      validateProviderEntry(filePath, id, entry);
     }
   }
   if (record.permission !== undefined) {

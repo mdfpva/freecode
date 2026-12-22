@@ -155,16 +155,68 @@ describe("provider resolution", () => {
     assert.equal(createProvider(anthropic.providerConfig).id, "anthropic");
   });
 
+  it("resolves multiple provider accounts with labels, env refs, dedupe, and precedence", () => {
+    const config: FreeCodeConfig = {
+      provider: {
+        relay: {
+          type: "openai",
+          baseURL: "http://relay.local/v1",
+          apiKey: "primary-key",
+          accounts: [
+            { label: "work", apiKey: "second-key" },
+            { label: "env-account", apiKeyEnv: "RELAY_BACKUP_KEY" },
+            { label: "dup", apiKey: "primary-key" },
+            { label: "missing-env", apiKeyEnv: "UNSET_RELAY_KEY" },
+            { label: "expanded", apiKey: "${RELAY_EXPANDED_KEY}" },
+          ],
+        },
+      },
+    };
+    const resolved = resolveProviderConfig(config, "relay", {
+      RELAY_BACKUP_KEY: "third-key",
+      RELAY_EXPANDED_KEY: "fourth-key",
+    });
+    assert.equal(resolved.apiKey, "primary-key");
+    assert.deepEqual(
+      resolved.accounts.map((account) => [account.label, account.apiKey, account.source, account.accountIndex]),
+      [
+        [undefined, "primary-key", "apiKey", undefined],
+        ["work", "second-key", "account", 0],
+        ["env-account", "third-key", "account", 1],
+        ["expanded", "fourth-key", "account", 4],
+      ],
+    );
+    assert.equal(providerHasCredentials(resolved), true);
+
+    const envOnly = resolveProviderConfig(
+      { provider: { relay: { type: "openai", baseURL: "http://x", accounts: [{ apiKeyEnv: "ONLY_KEY" }] } } },
+      "relay",
+      { ONLY_KEY: "from-env" },
+    );
+    assert.equal(envOnly.apiKey, "from-env");
+    assert.equal(envOnly.accounts.length, 1);
+    assert.equal(envOnly.accounts[0]?.source, "account");
+    assert.equal(
+      detectDefaultModel(
+        { provider: { openai: { accounts: [{ apiKey: "acct-key" }], defaultModel: "gpt-4.1" } } },
+        {},
+      ),
+      "openai/gpt-4.1",
+    );
+  });
+
   it("redacts secrets without mutating the source config", () => {
     const config: FreeCodeConfig = {
       provider: {
-        openai: { apiKey: "sk-secret" },
+        openai: { apiKey: "sk-secret", accounts: [{ label: "backup", apiKey: "sk-backup" }] },
         local: { type: "openai", baseURL: "http://x", apiKey: "other" },
       },
       server: { token: "server-token" },
     };
     const redacted = redactConfig(config);
     assert.equal(redacted.provider?.openai?.apiKey, "***");
+    assert.equal(redacted.provider?.openai?.accounts?.[0]?.apiKey, "***");
+    assert.equal(redacted.provider?.openai?.accounts?.[0]?.label, "backup");
     assert.equal(redacted.provider?.local?.apiKey, "***");
     assert.equal(redacted.server?.token, "***");
     assert.equal(config.provider?.openai?.apiKey, "sk-secret");

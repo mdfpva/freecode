@@ -4,7 +4,7 @@ import { compactSession, type CompactionResult } from "../core/compaction.ts";
 import { resolveModel, resolveProviderConfig } from "../core/config.ts";
 import type { DiscoveredModel, DiscoverModelsOptions } from "../core/model-catalog.ts";
 import { fetchProviderModels } from "../core/model-catalog.ts";
-import { createProvider } from "../core/provider/index.ts";
+import { getCachedProvider, providerConfigSignature } from "../core/provider/index.ts";
 import { createCoreToolRegistry } from "../core/tools/registry.ts";
 import { createSubagentTool } from "../core/tools/subagent.ts";
 import { buildSystemPrompt } from "../core/system-prompt.ts";
@@ -14,6 +14,9 @@ import type { WebSettings } from "./settings.ts";
 import { buildLocalConfig, getProviderChoice, localModelRef, validateLocalSettings } from "./settings.ts";
 
 export const BROWSER_WORKSPACE_CWD = "/";
+
+/** Browser-process cache so active-account rotation persists across local-mode prompts. */
+const localProviderCache = new Map<string, Provider>();
 
 function browserPlatform(): string {
   if (typeof navigator === "undefined") return "browser";
@@ -49,7 +52,7 @@ export function createLocalProvider(settings: WebSettings): Provider {
   validateLocalSettings(settings);
   const config = buildLocalConfig(settings);
   const resolved = resolveModel(config, localModelRef(settings), {});
-  return createProvider(resolved.providerConfig);
+  return getCachedProvider(localProviderCache, resolved.providerConfig);
 }
 
 export async function runLocalAgent(options: LocalRunOptions): Promise<AgentRunResult> {
@@ -58,7 +61,7 @@ export async function runLocalAgent(options: LocalRunOptions): Promise<AgentRunR
   const config = buildLocalConfig(settings);
   const modelRef = localModelRef(settings);
   const resolved = resolveModel(config, modelRef, {});
-  const provider = createProvider(resolved.providerConfig);
+  const provider = getCachedProvider(localProviderCache, resolved.providerConfig);
   const tools = createCoreToolRegistry(workspace, { webFetch: true });
   const systemPrompt = buildSystemPrompt({
     cwd: BROWSER_WORKSPACE_CWD,
@@ -72,7 +75,10 @@ export async function runLocalAgent(options: LocalRunOptions): Promise<AgentRunR
   if (config.smallModel) {
     const titleResolved = resolveModel(config, config.smallModel, {});
     compaction.model = {
-      provider: createProvider(titleResolved.providerConfig),
+      provider:
+        providerConfigSignature(titleResolved.providerConfig) === providerConfigSignature(resolved.providerConfig)
+          ? provider
+          : getCachedProvider(localProviderCache, titleResolved.providerConfig),
       model: titleResolved.model,
     };
   }
@@ -127,7 +133,7 @@ export async function compactLocalSession(options: {
   const config = buildLocalConfig(options.settings);
   const summaryRef = config.smallModel ?? localModelRef(options.settings);
   const resolved = resolveModel(config, summaryRef, {});
-  const provider = createProvider(resolved.providerConfig);
+  const provider = getCachedProvider(localProviderCache, resolved.providerConfig);
   return compactSession(options.session, {
     provider,
     model: resolved.model,

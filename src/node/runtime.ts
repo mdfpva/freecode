@@ -1,11 +1,16 @@
 import os from "node:os";
 import path from "node:path";
-import type { FreeCodeConfig } from "../core/config.ts";
+import type { FreeCodeConfig, ResolvedProviderConfig } from "../core/config.ts";
 import type { ResolvedModel } from "../core/config.ts";
 import { resolveModel } from "../core/config.ts";
 import type { InstructionFile, Provider } from "../core/types.ts";
 import type { AgentCompactionOptions, AgentTitleModel } from "../core/agent.ts";
-import { createProvider } from "../core/provider/index.ts";
+import {
+  createProvider,
+  getCachedProvider,
+  providerConfigSignature,
+  type CreateProviderOptions,
+} from "../core/provider/index.ts";
 import { ToolRegistry, createCoreToolRegistry } from "../core/tools/registry.ts";
 import { createSubagentTool } from "../core/tools/subagent.ts";
 import { buildSystemPrompt } from "../core/system-prompt.ts";
@@ -54,12 +59,23 @@ export async function createNodeRuntime(options: {
   config?: FreeCodeConfig;
   env?: Env;
   modelRef?: string;
+  /** Optional process-level cache so key-account rotation persists across runs. */
+  providerCache?: Map<string, Provider>;
+  /** Optional hook notified when an account rotates due to quota/rate-limit/auth failure. */
+  onAccountSwitch?: CreateProviderOptions["onAccountSwitch"];
 } = {}): Promise<NodeRuntime> {
   const env = options.env ?? process.env;
   const config = options.config ?? {};
   const cwd = path.resolve(options.cwd ?? process.cwd());
   const model = resolveModel(config, options.modelRef, env);
-  const provider = createProvider(model.providerConfig);
+  const providerOptions: CreateProviderOptions = {
+    onAccountSwitch: options.onAccountSwitch,
+  };
+  const resolveProvider = (resolved: ResolvedProviderConfig): Provider =>
+    options.providerCache
+      ? getCachedProvider(options.providerCache, resolved, providerOptions)
+      : createProvider(resolved, providerOptions);
+  const provider = resolveProvider(model.providerConfig);
   const tooling = createNodeTooling(cwd);
   const mcp = await connectMcpServers(config.mcp, { env, cwd });
   const warnings = [...mcp.warnings];
@@ -69,8 +85,11 @@ export async function createNodeRuntime(options: {
     if (config.smallModel?.trim()) {
       try {
         const resolvedTitle = resolveModel(config, config.smallModel, env);
+        const shareMain =
+          providerConfigSignature(resolvedTitle.providerConfig) ===
+          providerConfigSignature(model.providerConfig);
         titleModel = {
-          provider: createProvider(resolvedTitle.providerConfig),
+          provider: shareMain ? provider : resolveProvider(resolvedTitle.providerConfig),
           model: resolvedTitle.model,
         };
       } catch (error) {

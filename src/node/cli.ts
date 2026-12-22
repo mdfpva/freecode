@@ -2,7 +2,7 @@ import path from "node:path";
 import process from "node:process";
 import type { FreeCodeConfig } from "../core/config.ts";
 import { detectDefaultModel, redactConfig } from "../core/config.ts";
-import type { AgentEvent, Session } from "../core/types.ts";
+import type { AgentEvent, Provider, Session } from "../core/types.ts";
 import { createSession } from "../core/session.ts";
 import { runAgent } from "../core/agent.ts";
 import { compactSession } from "../core/compaction.ts";
@@ -421,6 +421,7 @@ async function commandInteractive(
     fallbackNotice = true;
   }
 
+  const providerCache = new Map<string, Provider>();
   let runtime: NodeRuntime;
   try {
     runtime = await createNodeRuntime({
@@ -428,6 +429,7 @@ async function commandInteractive(
       config: loaded.config,
       env,
       modelRef,
+      providerCache,
     });
   } catch (error) {
     process.stderr.write(`Error: ${errorText(error)}\n`);
@@ -456,6 +458,7 @@ async function commandInteractive(
     autoApprove,
     planMode: parsed.plan,
     style,
+    providerCache,
   });
 }
 

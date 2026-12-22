@@ -1,11 +1,21 @@
 import type { PermissionConfig, ProviderType } from "./types.ts";
 import { PROVIDER_PRESETS, getPreset, parseModelRef } from "./models.ts";
 
+export interface ProviderAccountConfig {
+  label?: string;
+  /** Literal API key or `${ENV_VAR}` reference. */
+  apiKey?: string;
+  /** Name of an environment variable containing the key. */
+  apiKeyEnv?: string;
+}
+
 export interface ProviderUserConfig {
   type?: ProviderType;
   baseURL?: string;
   apiKey?: string;
   apiKeyEnv?: string;
+  /** Additional accounts for the same provider; tried after the primary key and rotated automatically. */
+  accounts?: ProviderAccountConfig[];
   headers?: Record<string, string>;
   models?: string[];
   defaultModel?: string;
@@ -51,12 +61,25 @@ export interface FreeCodeConfig {
   autoApprove?: boolean;
 }
 
+export type ProviderAccountSource = "apiKey" | "apiKeyEnv" | "environment" | "account";
+
+export interface ResolvedProviderAccount {
+  label?: string;
+  apiKey: string;
+  apiKeyEnv?: string;
+  source: ProviderAccountSource;
+  /** Index into `provider.<id>.accounts` when source === "account". */
+  accountIndex?: number;
+}
+
 export interface ResolvedProviderConfig {
   id: string;
   type: ProviderType;
   baseURL?: string;
   apiKey?: string;
   apiKeyEnv?: string;
+  /** All usable keys for this provider in preference order. */
+  accounts: ResolvedProviderAccount[];
   headers: Record<string, string>;
   models: string[];
   defaultModel?: string;
@@ -133,13 +156,53 @@ export function resolveProviderConfig(
     throw new Error(`Provider "${id}" has no baseURL configured.`);
   }
   const apiKeyEnv = user?.apiKeyEnv ?? preset?.apiKeyEnv;
-  let apiKey: string | undefined;
+  const accounts: ResolvedProviderAccount[] = [];
+  const seenByKey = new Map<string, ResolvedProviderAccount>();
+  const addAccount = (account: ResolvedProviderAccount): void => {
+    if (!account.apiKey || seenByKey.has(account.apiKey)) return;
+    seenByKey.set(account.apiKey, account);
+    accounts.push(account);
+  };
   if (user?.apiKey !== undefined) {
     const expanded = expandEnv(user.apiKey, env);
-    apiKey = expanded === "" ? undefined : expanded;
+    if (expanded) {
+      addAccount({ apiKey: expanded, apiKeyEnv: user.apiKeyEnv, source: "apiKey" });
+    }
   } else if (apiKeyEnv) {
-    apiKey = env[apiKeyEnv] || undefined;
+    const fromEnv = env[apiKeyEnv] || undefined;
+    if (fromEnv) {
+      addAccount({
+        apiKey: fromEnv,
+        apiKeyEnv,
+        source: user?.apiKeyEnv !== undefined ? "apiKeyEnv" : "environment",
+      });
+    }
   }
+  const configuredAccounts = Array.isArray(user?.accounts) ? user.accounts : [];
+  configuredAccounts.forEach((account, index) => {
+    if (!account || typeof account !== "object") return;
+    const label =
+      typeof account.label === "string" && account.label.trim() ? account.label.trim() : undefined;
+    const entryEnv =
+      typeof account.apiKeyEnv === "string" && account.apiKeyEnv.trim()
+        ? account.apiKeyEnv.trim()
+        : undefined;
+    let key: string | undefined;
+    if (account.apiKey !== undefined) {
+      const expanded = expandEnv(account.apiKey, env);
+      key = expanded === "" ? undefined : expanded;
+    } else if (entryEnv) {
+      key = env[entryEnv] || undefined;
+    }
+    if (!key) return;
+    addAccount({
+      label,
+      apiKey: key,
+      apiKeyEnv: entryEnv,
+      source: "account",
+      accountIndex: index,
+    });
+  });
   const headers: Record<string, string> = {};
   if (user?.headers) {
     for (const [key, value] of Object.entries(user.headers)) {
@@ -153,8 +216,9 @@ export function resolveProviderConfig(
     id: preset?.id ?? id,
     type,
     baseURL,
-    apiKey,
+    apiKey: accounts[0]?.apiKey,
     apiKeyEnv,
+    accounts,
     headers,
     models,
     defaultModel,
@@ -165,7 +229,7 @@ export function resolveProviderConfig(
 export function providerHasCredentials(resolved: ResolvedProviderConfig): boolean {
   if (resolved.type === "mock") return true;
   const preset = getPreset(resolved.id);
-  if (resolved.apiKey) return true;
+  if (resolved.accounts.length > 0 || resolved.apiKey) return true;
   if (preset?.apiKeyOptional) return true;
   // Custom providers (not built-in presets) often run locally without auth.
   return !preset;
@@ -175,7 +239,7 @@ export function assertProviderReady(resolved: ResolvedProviderConfig): void {
   if (providerHasCredentials(resolved)) return;
   const envName = resolved.apiKeyEnv ?? `${resolved.id.toUpperCase()}_API_KEY`;
   throw new Error(
-    `Provider "${resolved.id}" requires an API key. Set ${envName} or "provider.${resolved.id}.apiKey" in freecode.json, or run \`freecode init\` for guided setup.`,
+    `Provider "${resolved.id}" requires an API key. Set ${envName} or "provider.${resolved.id}.apiKey"/"provider.${resolved.id}.accounts" in freecode.json, or run \`freecode init\` (or \`freecode auth login openrouter\` / \`freecode auth add ${resolved.id} --api-key <key>\`).`,
   );
 }
 
@@ -197,10 +261,21 @@ export function detectDefaultModel(
       const preset = getPreset(id);
       const defaultModel = user.defaultModel ?? preset?.defaultModel;
       if (!defaultModel) continue;
+      const hasAccountKey =
+        Array.isArray(user.accounts) &&
+        user.accounts.some((account) => {
+          if (!account || typeof account !== "object") return false;
+          if (account.apiKey !== undefined) {
+            const expanded = expandEnv(account.apiKey, env);
+            return Boolean(expanded && expanded.length > 0);
+          }
+          return Boolean(account.apiKeyEnv && env[account.apiKeyEnv]);
+        });
       const keyAvailable = Boolean(
         user.apiKey ||
           (user.apiKeyEnv && env[user.apiKeyEnv]) ||
           (preset?.apiKeyEnv && env[preset.apiKeyEnv]) ||
+          hasAccountKey ||
           preset?.apiKeyOptional ||
           !preset,
       );
@@ -251,7 +326,13 @@ export function redactConfig(config: FreeCodeConfig): FreeCodeConfig {
   const copy = structuredClone(config);
   if (copy.provider) {
     for (const entry of Object.values(copy.provider)) {
+      if (!entry) continue;
       if (entry.apiKey) entry.apiKey = "***";
+      if (Array.isArray(entry.accounts)) {
+        for (const account of entry.accounts) {
+          if (account?.apiKey) account.apiKey = "***";
+        }
+      }
     }
   }
   if (copy.server?.token) copy.server.token = "***";
