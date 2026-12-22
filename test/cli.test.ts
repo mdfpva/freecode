@@ -314,6 +314,246 @@ describe("freecode CLI", () => {
     assert.match(result.stderr, /mock\/echo/);
   });
 
+  it("init writes guided/batch configs with secure permissions and validates providers", async () => {
+    const initDir = path.join(tempDir, "init-configs");
+    await fs.mkdir(initDir, { recursive: true });
+
+    const mockConfig = path.join(initDir, "mock.json");
+    const mock = await runCli(["init", "--provider", "mock", "--config", mockConfig], {
+      cwd: projectDir,
+      env: baseEnv,
+    });
+    assert.equal(mock.code, 0, mock.stderr);
+    assert.match(mock.stdout, /Saved configuration/);
+    assert.match(mock.stdout, /freecode serve/);
+    assert.deepEqual(JSON.parse(await fs.readFile(mockConfig, "utf8")), {
+      model: "mock/echo",
+    });
+    assert.equal((await fs.stat(mockConfig)).mode & 0o777, 0o600);
+
+    const customConfig = path.join(initDir, "custom.json");
+    const custom = await runCli(
+      [
+        "init",
+        "--provider",
+        "custom-openai",
+        "--base-url",
+        "http://127.0.0.1:9999/v1",
+        "--api-key",
+        "sk-custom-secret",
+        "--model",
+        "my-model",
+        "--small-model",
+        "mini",
+        "--auto",
+        "--config",
+        customConfig,
+      ],
+      { cwd: projectDir, env: baseEnv },
+    );
+    assert.equal(custom.code, 0, custom.stderr);
+    assert.doesNotMatch(custom.stdout, /sk-custom-secret/);
+    assert.match(custom.stdout, /API key stored/);
+    assert.match(custom.stdout, /smallModel: custom\/mini/);
+    assert.deepEqual(JSON.parse(await fs.readFile(customConfig, "utf8")), {
+      model: "custom/my-model",
+      smallModel: "custom/mini",
+      autoApprove: true,
+      provider: {
+        custom: {
+          type: "openai",
+          baseURL: "http://127.0.0.1:9999/v1",
+          apiKey: "sk-custom-secret",
+        },
+      },
+    });
+    assert.equal((await fs.stat(customConfig)).mode & 0o777, 0o600);
+
+    const openrouterConfig = path.join(initDir, "openrouter.json");
+    const openrouter = await runCli(
+      [
+        "init",
+        "--provider",
+        "openrouter",
+        "--api-key",
+        "sk-or-test",
+        "--model",
+        "anthropic/claude-sonnet-4.5",
+        "--config",
+        openrouterConfig,
+      ],
+      { cwd: projectDir, env: baseEnv },
+    );
+    assert.equal(openrouter.code, 0, openrouter.stderr);
+    const openrouterData = JSON.parse(await fs.readFile(openrouterConfig, "utf8")) as {
+      model: string;
+      provider?: { openrouter?: { apiKey?: string } };
+    };
+    assert.equal(openrouterData.model, "openrouter/anthropic/claude-sonnet-4.5");
+    assert.equal(openrouterData.provider?.openrouter?.apiKey, "sk-or-test");
+
+    const interactive = await runCli(["init"], {
+      cwd: projectDir,
+      env: { ...baseEnv, FREECODE_CONFIG_DIR: path.join(initDir, "interactive-config") },
+      stdin: "\n11\n",
+    });
+    assert.equal(interactive.code, 0, interactive.stderr);
+    assert.match(interactive.stdout, /FreeCode setup/);
+    assert.match(interactive.stdout, /Save config to global/);
+    assert.match(interactive.stdout, /OpenRouter \(recommended/);
+    assert.deepEqual(
+      JSON.parse(
+        await fs.readFile(path.join(initDir, "interactive-config", "config.json"), "utf8"),
+      ),
+      { model: "mock/echo" },
+    );
+
+    const unknown = await runCli(
+      ["init", "--provider", "not-a-provider", "--model", "x/y", "--config", path.join(initDir, "bad.json")],
+      { cwd: projectDir, env: baseEnv },
+    );
+    assert.equal(unknown.code, 1);
+    assert.match(unknown.stderr, /Unknown setup provider "not-a-provider"/);
+    assert.match(unknown.stderr, /openrouter/);
+  });
+
+  it("models --refresh fetches live catalogs with free filtering and warnings", async () => {
+    let okAuth = "";
+    const providerServer = await startTestHttpServer((req, res) => {
+      const url = req.url ?? "";
+      if (url === "/ok/models") {
+        okAuth = typeof req.headers.authorization === "string" ? req.headers.authorization : "";
+        res.writeHead(200, { "content-type": "application/json" });
+        res.end(
+          JSON.stringify({
+            data: [
+              {
+                id: "paid",
+                name: "Paid One",
+                context_length: 128000,
+                pricing: { prompt: "0.000001", completion: "0.000002" },
+              },
+              {
+                id: "free-one:free",
+                name: "Free One",
+                context_length: 64000,
+                pricing: { prompt: "0", completion: "0" },
+              },
+            ],
+          }),
+        );
+        return;
+      }
+      if (url === "/bad/models") {
+        res.writeHead(500, { "content-type": "text/plain" });
+        res.end("upstream down");
+        return;
+      }
+      res.writeHead(404, { "content-type": "text/plain" });
+      res.end("not found");
+    });
+    try {
+      const configPath = path.join(tempDir, "refresh-config.json");
+      await fs.writeFile(
+        configPath,
+        JSON.stringify({
+          model: "ok/free-one:free",
+          provider: {
+            ok: { type: "openai", baseURL: `${providerServer.url}/ok`, apiKey: "ok-key" },
+            bad: { type: "openai", baseURL: `${providerServer.url}/bad`, apiKey: "bad-key" },
+          },
+        }),
+        "utf8",
+      );
+
+      const json = await runCli(["models", "--refresh", "--config", configPath, "--json"], {
+        cwd: projectDir,
+        env: baseEnv,
+      });
+      assert.equal(json.code, 0, json.stderr);
+      assert.equal(okAuth, "Bearer ok-key");
+      const parsed = JSON.parse(json.stdout) as {
+        models: Array<{
+          ref: string;
+          source: string;
+          free?: boolean;
+          isDefault: boolean;
+          promptPricePerMillion?: number;
+          completionPricePerMillion?: number;
+          contextLength?: number;
+        }>;
+        warnings: string[];
+        provider: string | null;
+        freeOnly: boolean;
+      };
+      assert.equal(parsed.provider, null);
+      assert.equal(parsed.freeOnly, false);
+      assert.equal(parsed.warnings.length, 1);
+      assert.match(parsed.warnings[0]!, /^bad: bad API error \(500\): .*upstream down/);
+      const paid = parsed.models.find((model) => model.ref === "ok/paid");
+      assert.deepEqual(
+        {
+          source: paid?.source,
+          free: paid?.free,
+          isDefault: paid?.isDefault,
+          promptPricePerMillion: paid?.promptPricePerMillion,
+          completionPricePerMillion: paid?.completionPricePerMillion,
+          contextLength: paid?.contextLength,
+        },
+        {
+          source: "discovered",
+          free: undefined,
+          isDefault: false,
+          promptPricePerMillion: 1,
+          completionPricePerMillion: 2,
+          contextLength: 128000,
+        },
+      );
+      const freeModel = parsed.models.find((model) => model.ref === "ok/free-one:free");
+      assert.equal(freeModel?.free, true);
+      assert.equal(freeModel?.isDefault, true);
+
+      const freeJson = await runCli(
+        ["models", "--refresh", "--config", configPath, "--provider", "ok", "--free", "--json"],
+        { cwd: projectDir, env: baseEnv },
+      );
+      assert.equal(freeJson.code, 0, freeJson.stderr);
+      const freeParsed = JSON.parse(freeJson.stdout) as {
+        models: Array<{ ref: string }>;
+        warnings: string[];
+        provider: string | null;
+        freeOnly: boolean;
+      };
+      assert.equal(freeParsed.provider, "ok");
+      assert.equal(freeParsed.freeOnly, true);
+      assert.deepEqual(freeParsed.warnings, []);
+      assert.deepEqual(
+        freeParsed.models.map((model) => model.ref),
+        ["ok/free-one:free"],
+      );
+
+      const human = await runCli(
+        ["models", "--refresh", "--config", configPath, "--provider", "ok"],
+        { cwd: projectDir, env: baseEnv },
+      );
+      assert.equal(human.code, 0, human.stderr);
+      assert.match(human.stdout, /ok\/paid/);
+      assert.match(human.stdout, /\$1 \/ \$2 per 1M tokens · 128K context/);
+      assert.match(human.stdout, /ok\/free-one:free/);
+      assert.match(human.stdout, /free · 64K context/);
+      assert.equal(human.stderr, "");
+
+      const missing = await runCli(
+        ["models", "--refresh", "--config", configPath, "--provider", "missing"],
+        { cwd: projectDir, env: baseEnv },
+      );
+      assert.equal(missing.code, 1);
+      assert.match(missing.stderr, /Unknown provider "missing"/);
+    } finally {
+      await providerServer.close();
+    }
+  });
+
   it("runs tools end-to-end with a custom provider and --auto", async () => {
     // A fake OpenAI-compatible endpoint that asks for a file write, then confirms.
     const seenRequests: Array<Record<string, unknown>> = [];

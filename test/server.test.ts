@@ -115,6 +115,54 @@ describe("FreeCode HTTP server", () => {
     }
   });
 
+  it("reports model discovery support and refreshes live catalogs", async () => {
+    const info = await jsonRequest(`${server.url}/api/info`, { token });
+    assert.equal(info.status, 200);
+    const features = info.data.features as Record<string, boolean>;
+    assert.equal(features.modelDiscovery, true);
+    assert.equal(typeof features.web, "boolean");
+
+    const refreshed = await jsonRequest(
+      `${server.url}/api/models?refresh=1&provider=mock&free=1`,
+      { token },
+    );
+    assert.equal(refreshed.status, 200);
+    assert.equal(refreshed.data.refreshed, true);
+    assert.equal(refreshed.data.provider, "mock");
+    assert.equal(refreshed.data.freeOnly, true);
+    assert.deepEqual(refreshed.data.warnings, []);
+    const models = refreshed.data.models as Array<{
+      ref: string;
+      source: string;
+      free?: boolean;
+      available: boolean;
+      isDefault: boolean;
+    }>;
+    assert.deepEqual(
+      models.map((model) => ({
+        ref: model.ref,
+        source: model.source,
+        free: model.free,
+        available: model.available,
+        isDefault: model.isDefault,
+      })),
+      [{ ref: "mock/echo", source: "discovered", free: true, available: true, isDefault: true }],
+    );
+
+    const notRefreshed = await jsonRequest(`${server.url}/api/models`, { token });
+    assert.equal(notRefreshed.status, 200);
+    assert.equal("refreshed" in notRefreshed.data, false);
+    assert.ok(
+      (notRefreshed.data.models as Array<{ ref: string }>).some((model) => model.ref === "mock/echo"),
+    );
+
+    const unknown = await jsonRequest(`${server.url}/api/models?refresh=1&provider=missing`, {
+      token,
+    });
+    assert.equal(unknown.status, 400);
+    assert.match(String(unknown.data.error), /Unknown provider "missing"/);
+  });
+
   it("creates, lists, loads, and deletes sessions", async () => {
     const created = await jsonRequest(`${server.url}/api/sessions`, {
       method: "POST",

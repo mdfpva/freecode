@@ -212,6 +212,33 @@
             />
             <datalist id="model-options"></datalist>
           </label>
+          <div class="field catalog-field">
+            <span class="field-label">Model catalog</span>
+            <div class="catalog-controls">
+              <button id="btn-fetch-models" class="btn small" type="button">Fetch models</button>
+              <label class="inline-check">
+                <input id="models-free-only" type="checkbox" />
+                <span>Free only</span>
+              </label>
+            </div>
+            <input
+              id="model-filter"
+              class="text-input"
+              type="search"
+              placeholder="Filter fetched models (e.g. free, claude, coder)"
+              autocomplete="off"
+              autocapitalize="off"
+              spellcheck="false"
+              disabled
+            />
+            <select id="model-picker" class="text-input" aria-label="Fetched models" disabled>
+              <option value="">Fetch models to browse the catalog</option>
+            </select>
+            <span id="model-catalog-status" class="field-hint">
+              Fetch the live catalog for the selected provider. OpenRouter's public catalog works
+              even before you paste a key; tick Free only to find :free models.
+            </span>
+          </div>
           <label class="field">
             <span class="field-label">Title model (optional)</span>
             <input
@@ -295,6 +322,14 @@
             </select>
             <span class="field-hint">Models come from the server's config and environment variables.</span>
           </label>
+          <div class="connect-row">
+            <button id="btn-refresh-remote-models" class="btn small" type="button">Refresh server models</button>
+            <label class="inline-check">
+              <input id="remote-models-free" type="checkbox" />
+              <span>Free only</span>
+            </label>
+          </div>
+          <span id="remote-models-status" class="field-hint"></span>
           <label class="field">
             <span class="field-label">Working directory (optional)</span>
             <input

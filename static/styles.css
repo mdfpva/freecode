@@ -1472,6 +1472,43 @@ body.files-hidden .files-panel {
   color: var(--text-faint);
 }
 
+.catalog-field {
+  gap: 7px;
+}
+
+.catalog-controls {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px 12px;
+}
+
+.inline-check {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12.5px;
+  color: var(--text-muted);
+  cursor: pointer;
+  user-select: none;
+}
+
+.inline-check input {
+  width: 16px;
+  height: 16px;
+  margin: 0;
+  accent-color: var(--accent);
+}
+
+.btn:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
+.field-hint.error {
+  color: var(--danger);
+}
+
 .text-input {
   width: 100%;
   min-height: 40px;

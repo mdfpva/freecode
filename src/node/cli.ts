@@ -18,8 +18,11 @@ import { FileSessionStore } from "./session-store.ts";
 import { getConfigDir, getDataDir, getSessionsDir } from "./paths.ts";
 import { createNodeRuntime } from "./runtime.ts";
 import type { NodeRuntime } from "./runtime.ts";
-import { listModelOptions } from "./models.ts";
+import { listModelOptions, discoverModelOptions } from "./models.ts";
+import type { ModelOption } from "./models.ts";
+import { formatDiscoveredModel } from "../core/model-catalog.ts";
 import { runInteractive } from "./interactive.ts";
+import { runInit } from "./setup.ts";
 import { startServer } from "./server.ts";
 
 const COMMANDS = new Set([
@@ -28,6 +31,7 @@ const COMMANDS = new Set([
   "sessions",
   "models",
   "config",
+  "init",
   "version",
   "help",
 ]);
@@ -37,9 +41,12 @@ const HELP_TEXT = `FreeCode ${VERSION} — free, AGPL-licensed AI coding agent
 Usage:
   freecode                              Start an interactive session
   freecode "prompt"                     Run a one-shot prompt
+  freecode init [options]               Guided provider/model setup (writes config)
   freecode run [options] [prompt...]    Run one-shot (reads stdin if piped)
   freecode sessions [list|search|show|compact|delete]  Manage saved sessions
   freecode models [--json]              List models and provider readiness
+  freecode models --refresh [--provider <id>] [--free]
+                                        Fetch the live model catalog from providers
   freecode config [path|--json]         Show effective config (secrets redacted)
   freecode serve [options]              Start HTTP API + mobile-friendly web UI/PWA
   freecode version                      Show version
@@ -55,6 +62,21 @@ Options:
   -h, --help                     Show this help
   -v, --version                  Show version
 
+Init options (guided setup; flags skip the matching questions):
+      --provider <id>            openrouter | anthropic | openai | deepseek | groq |
+                                 mistral | xai | ollama | custom-openai | custom-anthropic | mock
+      --api-key <key>            Store provider API key in the config (mode 0600)
+      --base-url <url>           Custom provider base URL / override
+      --model <provider/model>   Default model (or bare model ID for the chosen provider)
+      --small-model <model>      Fast model for titles/compaction (same provider)
+      --project                  Write ./freecode.json instead of global config
+      --auto                     Auto-approve "ask" permissions by default
+
+Models discovery options:
+      --refresh                  Fetch live models (OpenRouter catalog works without a key)
+      --provider <id>            Query only this provider
+      --free                     Keep only free models (e.g. OpenRouter :free models)
+
 Serve options:
       --host <host>              Bind host (default 127.0.0.1; 0.0.0.0 for LAN)
       --port <port>              Port (default 4096)
@@ -67,8 +89,10 @@ Environment:
   FREECODE_AUTO, FREECODE_CONFIG, FREECODE_CONFIG_DIR, FREECODE_DATA_DIR
 
 Examples:
+  freecode init                              # guided provider/model setup
+  freecode init --provider openrouter --api-key sk-or-... --model anthropic/claude-sonnet-4.5
+  freecode models --refresh --provider openrouter --free
   freecode run --model mock/echo "hello"     # offline demo, no API key needed
-  freecode run --auto "add tests for the parser"
   freecode serve --host 0.0.0.0 --port 4096  # open the web UI from a phone/tablet
 `;
 
@@ -86,6 +110,13 @@ interface ParsedArgs {
   port?: number;
   cors?: boolean;
   token?: string;
+  provider?: string;
+  apiKey?: string;
+  baseURL?: string;
+  smallModel?: string;
+  project?: boolean;
+  refresh?: boolean;
+  freeOnly?: boolean;
   help: boolean;
   version: boolean;
 }
@@ -164,6 +195,27 @@ function parseArgs(argv: string[]): ParsedArgs {
           break;
         case "--token":
           parsed.token = takeValue();
+          break;
+        case "--provider":
+          parsed.provider = takeValue();
+          break;
+        case "--api-key":
+          parsed.apiKey = takeValue();
+          break;
+        case "--base-url":
+          parsed.baseURL = takeValue();
+          break;
+        case "--small-model":
+          parsed.smallModel = takeValue();
+          break;
+        case "--project":
+          parsed.project = true;
+          break;
+        case "--refresh":
+          parsed.refresh = true;
+          break;
+        case "--free":
+          parsed.freeOnly = true;
           break;
         case "-h":
         case "--help":
@@ -600,12 +652,78 @@ async function commandSessions(
   throw new Error(`Unknown sessions subcommand: ${subcommand}. Use list, search, show, compact, or delete.`);
 }
 
-function commandModels(
+async function commandInit(
+  parsed: ParsedArgs,
+  env: Record<string, string | undefined>,
+): Promise<number> {
+  return await runInit({
+    cwd: process.cwd(),
+    env,
+    configPath: parsed.configPath,
+    project: parsed.project,
+    provider: parsed.provider,
+    apiKey: parsed.apiKey,
+    baseURL: parsed.baseURL,
+    model: parsed.model,
+    smallModel: parsed.smallModel,
+    auto: parsed.auto,
+  });
+}
+
+async function commandModels(
   parsed: ParsedArgs,
   loaded: Awaited<ReturnType<typeof loadConfig>>,
   env: Record<string, string | undefined>,
-): number {
-  const optionsList = listModelOptions(loaded.config, env);
+): Promise<number> {
+  if (parsed.refresh) {
+    const result = await discoverModelOptions(loaded.config, env, {
+      provider: parsed.provider,
+      freeOnly: parsed.freeOnly,
+    });
+    if (parsed.json) {
+      process.stdout.write(
+        `${JSON.stringify(
+          {
+            models: result.models,
+            warnings: result.warnings,
+            provider: parsed.provider ?? null,
+            freeOnly: Boolean(parsed.freeOnly),
+          },
+          null,
+          2,
+        )}\n`,
+      );
+      return 0;
+    }
+    for (const warning of result.warnings) process.stderr.write(`Warning: ${warning}\n`);
+    if (result.models.length === 0) {
+      process.stdout.write(
+        result.warnings.length > 0
+          ? "No live models returned.\n"
+          : "No models discovered. Pass --provider openrouter to browse its public catalog, or set a provider API key in the environment or config.\n",
+      );
+      return 0;
+    }
+    for (const option of result.models) {
+      const tags: string[] = [];
+      const meta = formatDiscoveredModel({
+        id: option.model,
+        name: option.name,
+        contextLength: option.contextLength,
+        promptPricePerMillion: option.promptPricePerMillion,
+        completionPricePerMillion: option.completionPricePerMillion,
+        free: option.free,
+      });
+      if (meta) tags.push(meta);
+      if (option.name) tags.push(option.name);
+      if (option.isDefault) tags.push("default");
+      process.stdout.write(
+        `${option.ref.padEnd(52)}${tags.length > 0 ? `  ${tags.join(" · ")}` : ""}\n`,
+      );
+    }
+    return 0;
+  }
+  const optionsList: ModelOption[] = listModelOptions(loaded.config, env);
   if (parsed.json) {
     process.stdout.write(`${JSON.stringify({ models: optionsList }, null, 2)}\n`);
     return 0;
@@ -707,13 +825,16 @@ export async function main(argv: string[] = process.argv.slice(2)): Promise<numb
     if (parsed.command === "sessions") {
       return await commandSessions(parsed, env);
     }
+    if (parsed.command === "init") {
+      return await commandInit(parsed, env);
+    }
     if (parsed.command === "models") {
       const loaded = await loadConfig({
         cwd: process.cwd(),
         configPath: parsed.configPath,
         env,
       });
-      return commandModels(parsed, loaded, env);
+      return await commandModels(parsed, loaded, env);
     }
     if (parsed.command === "config") {
       const loaded = await loadConfig({

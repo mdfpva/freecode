@@ -26,7 +26,14 @@ import {
   type WebProviderChoice,
   type WebSettings,
 } from "./settings.ts";
-import { BROWSER_WORKSPACE_CWD, compactLocalSession, runLocalAgent } from "./local-agent.ts";
+import {
+  BROWSER_WORKSPACE_CWD,
+  compactLocalSession,
+  discoverLocalModels,
+  runLocalAgent,
+} from "./local-agent.ts";
+import type { DiscoveredModel } from "../core/model-catalog.ts";
+import { formatDiscoveredModel } from "../core/model-catalog.ts";
 import { COMPACTION_PREFIX, isCompactionSummary } from "../core/compaction.ts";
 import * as remote from "./remote.ts";
 import { safeStorage } from "./storage.ts";
@@ -97,6 +104,11 @@ const providerSelect = byId<HTMLSelectElement>("set-provider");
 const modelInput = byId<HTMLInputElement>("set-model");
 const smallModelInput = byId<HTMLInputElement>("set-smallmodel");
 const modelDatalist = byId<HTMLDataListElement>("model-options");
+const btnFetchModels = byId<HTMLButtonElement>("btn-fetch-models");
+const modelsFreeOnlyInput = byId<HTMLInputElement>("models-free-only");
+const modelFilterInput = byId<HTMLInputElement>("model-filter");
+const modelPickerSelect = byId<HTMLSelectElement>("model-picker");
+const modelCatalogStatusEl = byId<HTMLSpanElement>("model-catalog-status");
 const baseURLInput = byId<HTMLInputElement>("set-baseurl");
 const apiKeyInput = byId<HTMLInputElement>("set-apikey");
 const providerNoteEl = byId<HTMLParagraphElement>("provider-note");
@@ -105,6 +117,9 @@ const apikeyLabelEl = byId<HTMLSpanElement>("apikey-label");
 const serverURLInput = byId<HTMLInputElement>("set-serverurl");
 const tokenInput = byId<HTMLInputElement>("set-token");
 const remoteModelSelect = byId<HTMLSelectElement>("set-remotemodel");
+const btnRefreshRemoteModels = byId<HTMLButtonElement>("btn-refresh-remote-models");
+const remoteModelsFreeInput = byId<HTMLInputElement>("remote-models-free");
+const remoteModelsStatusEl = byId<HTMLSpanElement>("remote-models-status");
 const remoteCwdInput = byId<HTMLInputElement>("set-remote-cwd");
 const btnConnect = byId<HTMLButtonElement>("btn-connect");
 const remoteStatusEl = byId<HTMLDivElement>("remote-status");
@@ -136,6 +151,15 @@ let sessionSearchTimer: number | undefined;
 let sessionRefreshSeq = 0;
 let deferredInstallPrompt: { prompt: () => Promise<void>; userChoice: Promise<{ outcome: string }> } | null =
   null;
+let localCatalogModels: DiscoveredModel[] = [];
+let localCatalogSeq = 0;
+let remoteCatalogModels: remote.RemoteModel[] | null = null;
+let remoteCatalogInfo: remote.RemoteInfo | null = null;
+let remoteCatalogWarnings: string[] = [];
+let remoteCatalogSeq = 0;
+
+const CATALOG_HINT =
+  "Fetch the live catalog for the selected provider. OpenRouter's public catalog works even before you paste a key; tick Free only to find :free models.";
 
 interface ToolCardElements {
   root: HTMLDetailsElement;
@@ -1220,8 +1244,163 @@ function setSettingsError(message: string): void {
   settingsErrorEl.hidden = message.length === 0;
 }
 
+function setCatalogStatus(message: string, isError: boolean): void {
+  modelCatalogStatusEl.textContent = message;
+  modelCatalogStatusEl.classList.toggle("error", isError);
+}
+
+function resetLocalCatalog(): void {
+  localCatalogSeq++;
+  localCatalogModels = [];
+  modelFilterInput.value = "";
+  modelFilterInput.disabled = true;
+  modelPickerSelect.textContent = "";
+  const placeholder = el("option");
+  placeholder.value = "";
+  placeholder.textContent = "Fetch models to browse the catalog";
+  modelPickerSelect.appendChild(placeholder);
+  modelPickerSelect.disabled = true;
+  btnFetchModels.disabled = false;
+  setCatalogStatus(CATALOG_HINT, false);
+}
+
+function renderLocalCatalog(): void {
+  const freeOnly = modelsFreeOnlyInput.checked;
+  const terms = modelFilterInput.value
+    .trim()
+    .toLowerCase()
+    .split(/\s+/)
+    .filter(Boolean);
+  const filtered = localCatalogModels.filter((model) => {
+    if (freeOnly && !model.free) return false;
+    if (terms.length === 0) return true;
+    const haystack = `${model.id} ${model.name ?? ""}`.toLowerCase();
+    return terms.every((term) => (term === "free" ? Boolean(model.free) : haystack.includes(term)));
+  });
+  modelPickerSelect.textContent = "";
+  const placeholder = el("option");
+  placeholder.value = "";
+  placeholder.textContent =
+    filtered.length === 0
+      ? `No matching models (${localCatalogModels.length} fetched)`
+      : `Choose a model (${filtered.length} of ${localCatalogModels.length})`;
+  modelPickerSelect.appendChild(placeholder);
+  for (const model of filtered) {
+    const option = el("option");
+    option.value = model.id;
+    const meta = formatDiscoveredModel(model);
+    const suffix = [meta, model.name].filter(Boolean).join(" · ");
+    option.textContent = suffix ? `${model.id} — ${suffix}` : model.id;
+    modelPickerSelect.appendChild(option);
+  }
+  modelFilterInput.disabled = localCatalogModels.length === 0;
+  modelPickerSelect.disabled = filtered.length === 0;
+}
+
+async function fetchLocalCatalog(): Promise<void> {
+  const choice = getProviderChoice(providerSelect.value);
+  const seq = ++localCatalogSeq;
+  const formSettings: WebSettings = {
+    ...settings,
+    providerId: choice.id,
+    providerType: choice.type,
+    modelId: modelInput.value.trim() || choice.defaultModel || "model",
+    smallModel: smallModelInput.value.trim(),
+    baseURL: baseURLInput.value.trim(),
+    apiKey: apiKeyInput.value.trim(),
+  };
+  btnFetchModels.disabled = true;
+  setCatalogStatus(`Fetching models from ${choice.label}…`, false);
+  try {
+    const models = await discoverLocalModels(formSettings, { timeoutMs: 12_000 });
+    if (seq !== localCatalogSeq) return;
+    localCatalogModels = models;
+    renderLocalCatalog();
+    const freeCount = models.filter((model) => model.free).length;
+    setCatalogStatus(
+      `Loaded ${models.length} model${models.length === 1 ? "" : "s"} from ${choice.label}${freeCount > 0 ? ` (${freeCount} free)` : ""}. Pick one above or type an ID.`,
+      false,
+    );
+  } catch (error) {
+    if (seq !== localCatalogSeq) return;
+    localCatalogModels = [];
+    modelPickerSelect.textContent = "";
+    const placeholder = el("option");
+    placeholder.value = "";
+    placeholder.textContent = "Could not load models";
+    modelPickerSelect.appendChild(placeholder);
+    modelPickerSelect.disabled = true;
+    modelFilterInput.disabled = true;
+    setCatalogStatus(
+      `Could not fetch models: ${errorText(error)}. OpenRouter's public catalog works without a key; other providers need a valid key and browser CORS access.`,
+      true,
+    );
+  } finally {
+    if (seq === localCatalogSeq) btnFetchModels.disabled = false;
+  }
+}
+
+function setRemoteModelsStatus(message: string, isError: boolean): void {
+  remoteModelsStatusEl.textContent = message;
+  remoteModelsStatusEl.classList.toggle("error", isError);
+}
+
+function updateRemoteCatalogStatus(): void {
+  if (!remoteCatalogModels) return;
+  const shown = remoteModelsFreeInput.checked
+    ? remoteCatalogModels.filter((model) => model.free)
+    : remoteCatalogModels;
+  const freeCount = remoteCatalogModels.filter((model) => model.free).length;
+  const warnings = remoteCatalogWarnings.length > 0 ? ` Warnings: ${remoteCatalogWarnings.join("; ")}` : "";
+  setRemoteModelsStatus(
+    `Showing ${shown.length} of ${remoteCatalogModels.length} server model${remoteCatalogModels.length === 1 ? "" : "s"}${remoteModelsFreeInput.checked ? " (free only)" : ""}${freeCount > 0 ? ` · ${freeCount} free` : ""}.${warnings}`,
+    false,
+  );
+}
+
+function applyRemoteCatalog(): void {
+  if (!remoteCatalogModels || !remoteCatalogInfo) return;
+  const models = remoteModelsFreeInput.checked
+    ? remoteCatalogModels.filter((model) => model.free)
+    : remoteCatalogModels;
+  remoteInfo = { ...remoteCatalogInfo, models };
+  populateRemoteModels(remoteInfo, remoteModelSelect.value || settings.remoteModel);
+  updateRemoteCatalogStatus();
+}
+
+async function refreshRemoteCatalog(): Promise<void> {
+  const url = serverURLInput.value.trim().replace(/\/+$/, "");
+  const token = tokenInput.value.trim();
+  if (!url) {
+    setRemoteModelsStatus("Enter a server URL first.", true);
+    return;
+  }
+  const seq = ++remoteCatalogSeq;
+  btnRefreshRemoteModels.disabled = true;
+  setRemoteModelsStatus("Fetching live models from the server…", false);
+  try {
+    let baseInfo = remoteInfo;
+    if (!baseInfo || settings.serverUrl !== url || settings.token !== token) {
+      baseInfo = await remote.fetchRemoteInfo(url, token);
+    }
+    // Fetch the full list and filter locally so the Free only checkbox updates instantly.
+    const result = await remote.refreshRemoteModels(url, token);
+    if (seq !== remoteCatalogSeq) return;
+    remoteCatalogInfo = baseInfo;
+    remoteCatalogModels = result.models;
+    remoteCatalogWarnings = result.warnings ?? [];
+    applyRemoteCatalog();
+  } catch (error) {
+    if (seq !== remoteCatalogSeq) return;
+    setRemoteModelsStatus(`Could not fetch server models: ${errorText(error)}`, true);
+  } finally {
+    if (seq === remoteCatalogSeq) btnRefreshRemoteModels.disabled = false;
+  }
+}
+
 function updateProviderFields(): void {
   const choice = getProviderChoice(providerSelect.value);
+  resetLocalCatalog();
   modelDatalist.textContent = "";
   for (const model of choice.models) {
     const option = el("option");
@@ -1270,6 +1449,15 @@ function populateRemoteModels(info: remote.RemoteInfo | null, selected: string):
     const flags: string[] = [];
     if (model.available === false) flags.push("not configured on server");
     if (model.ref === info?.defaultModel) flags.push("default");
+    const meta = formatDiscoveredModel({
+      id: model.model,
+      name: model.name,
+      contextLength: model.contextLength,
+      promptPricePerMillion: model.promptPricePerMillion,
+      completionPricePerMillion: model.completionPricePerMillion,
+      free: model.free,
+    });
+    if (meta) flags.push(meta);
     option.textContent = `${model.ref}${flags.length ? ` — ${flags.join(", ")}` : ""}`;
     remoteModelSelect.appendChild(option);
   }
@@ -1285,6 +1473,12 @@ function populateRemoteModels(info: remote.RemoteInfo | null, selected: string):
 
 function fillSettingsForm(): void {
   setSettingsError("");
+  remoteCatalogSeq++;
+  remoteCatalogModels = null;
+  remoteCatalogInfo = null;
+  remoteCatalogWarnings = [];
+  setRemoteModelsStatus("", false);
+  btnRefreshRemoteModels.disabled = false;
   for (const radio of modeRadios) radio.checked = radio.value === settings.mode;
   const choice = getProviderChoice(settings.providerId);
   providerSelect.value = choice.id;
@@ -1687,6 +1881,25 @@ function bindEvents(): void {
     baseURLInput.value = "";
     apiKeyInput.value = "";
     updateProviderFields();
+  });
+
+  btnFetchModels.addEventListener("click", () => {
+    void fetchLocalCatalog();
+  });
+  modelsFreeOnlyInput.addEventListener("change", () => {
+    if (localCatalogModels.length > 0) renderLocalCatalog();
+  });
+  modelFilterInput.addEventListener("input", () => {
+    if (localCatalogModels.length > 0) renderLocalCatalog();
+  });
+  modelPickerSelect.addEventListener("change", () => {
+    if (modelPickerSelect.value) modelInput.value = modelPickerSelect.value;
+  });
+  btnRefreshRemoteModels.addEventListener("click", () => {
+    void refreshRemoteCatalog();
+  });
+  remoteModelsFreeInput.addEventListener("change", () => {
+    applyRemoteCatalog();
   });
 
   btnConnect.addEventListener("click", async () => {

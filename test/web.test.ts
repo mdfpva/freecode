@@ -8,6 +8,7 @@ import { startServer, type RunningServer } from "../src/node/server.ts";
 import {
   BROWSER_WORKSPACE_CWD,
   createLocalProvider,
+  discoverLocalModels,
   runLocalAgent,
 } from "../src/web/local-agent.ts";
 import {
@@ -34,6 +35,7 @@ import {
   fetchRemoteSession,
   listRemoteSessions,
   promptRemote,
+  refreshRemoteModels,
 } from "../src/web/remote.ts";
 import {
   collect,
@@ -70,6 +72,85 @@ describe("web settings helpers", () => {
     assert.equal(getProviderChoice("openai").type, "openai");
     assert.equal(getProviderChoice("custom-openai").needsBaseURL, true);
     assert.equal(getProviderChoice("does-not-exist").id, "mock");
+  });
+
+  it("discovers live models for local-mode settings with provider headers", async () => {
+    const seen: Array<{ path: string; authorization?: string }> = [];
+    const catalogServer = await startTestHttpServer((req, res) => {
+      seen.push({
+        path: req.url ?? "",
+        authorization: typeof req.headers.authorization === "string" ? req.headers.authorization : undefined,
+      });
+      res.writeHead(200, { "content-type": "application/json" });
+      res.end(
+        JSON.stringify({
+          data: [
+            {
+              id: "paid-model",
+              name: "Paid Model",
+              context_length: 128000,
+              pricing: { prompt: "0.000002", completion: "0.000004" },
+            },
+            {
+              id: "free-model:free",
+              name: "Free Model",
+              context_length: 32000,
+              pricing: { prompt: "0", completion: "0" },
+            },
+          ],
+        }),
+      );
+    });
+    try {
+      const custom = settingsWith({
+        providerId: "custom-openai",
+        providerType: "openai",
+        modelId: "",
+        baseURL: `${catalogServer.url}/v1`,
+        apiKey: "browser-key",
+      });
+      const models = await discoverLocalModels(custom);
+      assert.equal(seen[0]?.path, "/v1/models");
+      assert.equal(seen[0]?.authorization, "Bearer browser-key");
+      assert.deepEqual(
+        models.map((model) => ({
+          id: model.id,
+          name: model.name,
+          contextLength: model.contextLength,
+          promptPricePerMillion: model.promptPricePerMillion,
+          completionPricePerMillion: model.completionPricePerMillion,
+          free: model.free,
+        })),
+        [
+          {
+            id: "paid-model",
+            name: "Paid Model",
+            contextLength: 128000,
+            promptPricePerMillion: 2,
+            completionPricePerMillion: 4,
+            free: undefined,
+          },
+          {
+            id: "free-model:free",
+            name: "Free Model",
+            contextLength: 32000,
+            promptPricePerMillion: 0,
+            completionPricePerMillion: 0,
+            free: true,
+          },
+        ],
+      );
+
+      const mock = await discoverLocalModels(DEFAULT_SETTINGS);
+      assert.deepEqual(mock, [{ id: "echo", name: "Offline mock provider", free: true }]);
+
+      await assert.rejects(
+        () => discoverLocalModels({ ...custom, baseURL: "" }),
+        /Base URL is required for Custom OpenAI-compatible/,
+      );
+    } finally {
+      await catalogServer.close();
+    }
   });
 
   it("round-trips settings and ignores corrupted storage", () => {
@@ -513,6 +594,47 @@ describe("web remote client", () => {
 
       await assert.rejects(() => fetchRemoteInfo(server!.url, "wrong-token"), /Unauthorized/);
       await assert.rejects(() => fetchRemoteInfo(server!.url, ""), /Unauthorized/);
+
+      const refreshed = await refreshRemoteModels(server.url, token, { provider: "mock" });
+      assert.equal(refreshed.refreshed, true);
+      assert.equal(refreshed.provider, "mock");
+      assert.equal(refreshed.freeOnly, false);
+      assert.deepEqual(refreshed.warnings, []);
+      assert.deepEqual(
+        refreshed.models.map((model) => ({
+          ref: model.ref,
+          source: model.source,
+          free: model.free,
+          available: model.available,
+          isDefault: model.isDefault,
+        })),
+        [
+          {
+            ref: "mock/echo",
+            source: "discovered",
+            free: true,
+            available: true,
+            isDefault: true,
+          },
+        ],
+      );
+      const refreshedFree = await refreshRemoteModels(server.url, token, {
+        provider: "mock",
+        free: true,
+      });
+      assert.equal(refreshedFree.freeOnly, true);
+      assert.deepEqual(
+        refreshedFree.models.map((model) => model.ref),
+        ["mock/echo"],
+      );
+      await assert.rejects(
+        () => refreshRemoteModels(server!.url, token, { provider: "missing" }),
+        /Unknown provider/,
+      );
+      await assert.rejects(
+        () => refreshRemoteModels(server!.url, "wrong-token", { provider: "mock" }),
+        /Unauthorized/,
+      );
 
       const created = await createRemoteSession(server.url, token, {
         title: "Remote chat",

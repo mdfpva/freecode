@@ -175,7 +175,7 @@ export function assertProviderReady(resolved: ResolvedProviderConfig): void {
   if (providerHasCredentials(resolved)) return;
   const envName = resolved.apiKeyEnv ?? `${resolved.id.toUpperCase()}_API_KEY`;
   throw new Error(
-    `Provider "${resolved.id}" requires an API key. Set ${envName} or "provider.${resolved.id}.apiKey" in freecode.json.`,
+    `Provider "${resolved.id}" requires an API key. Set ${envName} or "provider.${resolved.id}.apiKey" in freecode.json, or run \`freecode init\` for guided setup.`,
   );
 }
 
@@ -237,8 +237,8 @@ export function resolveModel(
   const ref = explicitModel?.trim() || detectDefaultModel(config, env);
   if (!ref) {
     throw new Error(
-      "No model configured. Pass --model provider/model, set FREECODE_MODEL, add \"model\" to freecode.json, " +
-        "or set a provider API key such as ANTHROPIC_API_KEY or OPENAI_API_KEY. " +
+      "No model configured. Run `freecode init` for guided setup, or pass --model provider/model, set FREECODE_MODEL, " +
+        "add \"model\" to freecode.json, or set a provider API key such as ANTHROPIC_API_KEY or OPENAI_API_KEY. " +
         "For an offline demo try: --model mock/echo",
     );
   }

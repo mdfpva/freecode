@@ -340,6 +340,28 @@ function startFakeProvider() {
       res.end();
       return;
     }
+    if (req.method === "GET" && req.url?.endsWith("/models")) {
+      res.writeHead(200, { ...cors, "content-type": "application/json" });
+      res.end(
+        JSON.stringify({
+          data: [
+            {
+              id: "smoke-paid",
+              name: "Smoke Paid",
+              context_length: 128000,
+              pricing: { prompt: "0.000001", completion: "0.000002" },
+            },
+            {
+              id: "smoke-free:free",
+              name: "Smoke Free",
+              context_length: 16000,
+              pricing: { prompt: "0", completion: "0" },
+            },
+          ],
+        }),
+      );
+      return;
+    }
     if (req.method !== "POST" || !req.url?.endsWith("/chat/completions")) {
       res.writeHead(404, { ...cors, "content-type": "application/json" });
       res.end(JSON.stringify({ error: "not found" }));
@@ -690,6 +712,45 @@ async function main() {
     await page.fill("#set-model", "smoke-model");
     await page.fill("#set-baseurl", `${fakeProvider.url}/v1`);
     await page.fill("#set-apikey", "smoke-key");
+
+    // Fetch the live model catalog from the fake provider, filter to free models, and pick one.
+    await page.click("#btn-fetch-models");
+    await page.waitFor(
+      `document.getElementById("model-catalog-status").textContent.includes("Loaded 2 models")`,
+      10_000,
+      "model catalog fetched",
+    );
+    assertEqual(
+      await page.evaluate(`return document.getElementById("model-picker").options.length;`),
+      3,
+      "model picker shows fetched models",
+    );
+    assert(
+      (await page.text("#model-catalog-status")).includes("1 free"),
+      "catalog status reports free models",
+    );
+    await page.click("#models-free-only");
+    await page.waitFor(
+      `document.getElementById("model-picker").textContent.includes("smoke-free:free")`,
+      3_000,
+      "free model appears in picker",
+    );
+    assertEqual(
+      await page.evaluate(
+        `const text = document.getElementById("model-picker").textContent; return text.includes("smoke-paid") || !text.includes("free · 16K context");`,
+      ),
+      false,
+      "free-only catalog hides paid models and shows metadata",
+    );
+    await page.evaluate(
+      `const picker = document.getElementById("model-picker"); picker.value = "smoke-free:free"; picker.dispatchEvent(new Event("change", { bubbles: true })); return true;`,
+    );
+    assertEqual(
+      await page.evaluate(`return document.getElementById("set-model").value;`),
+      "smoke-free:free",
+      "picking a catalog model fills the model input",
+    );
+    await page.fill("#set-model", "smoke-model");
     await page.evaluate(`document.getElementById("settings-form").requestSubmit(); return true;`);
     await page.waitFor(`!document.getElementById("settings-dialog").open`, 5_000, "settings dialog closes after save");
     await page.waitFor(`document.getElementById("model-chip-text").textContent === "custom-openai/smoke-model"`, 5_000, "model chip after settings save");

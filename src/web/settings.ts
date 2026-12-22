@@ -46,8 +46,23 @@ export interface WebProviderChoice {
   needsBaseURL: boolean;
 }
 
+const OPENROUTER_NOTE =
+  "OpenRouter routes to hundreds of models from one API. Create a key at https://openrouter.ai/keys, then use Fetch models below (the public catalog works even before you paste a key) and tick Free only to find :free models. Requests go directly from this browser to OpenRouter, which supports CORS.";
+
+const CHOICE_ORDER = [
+  "openrouter",
+  "anthropic",
+  "openai",
+  "deepseek",
+  "groq",
+  "mistral",
+  "xai",
+  "ollama",
+  "mock",
+];
+
 export const WEB_PROVIDER_CHOICES: WebProviderChoice[] = [
-  ...Object.values(PROVIDER_PRESETS).map((preset) => ({
+  ...CHOICE_ORDER.map((id) => PROVIDER_PRESETS[id]!).map((preset) => ({
     id: preset.id,
     label: preset.label,
     type: preset.type,
@@ -56,10 +71,12 @@ export const WEB_PROVIDER_CHOICES: WebProviderChoice[] = [
     defaultModel: preset.defaultModel ?? "",
     models: preset.models,
     note:
-      preset.note ??
-      (preset.type === "mock"
-        ? "Echoes prompts offline; no API key required. Great for trying the app."
-        : `Requests go directly from this browser to ${preset.label}. The key is stored only in this browser.`),
+      preset.id === "openrouter"
+        ? OPENROUTER_NOTE
+        : preset.note ??
+          (preset.type === "mock"
+            ? "Echoes prompts offline; no API key required. Great for trying the app."
+            : `Requests go directly from this browser to ${preset.label}. The key is stored only in this browser.`),
     needsBaseURL: false,
   })),
   {

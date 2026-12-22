@@ -1,19 +1,36 @@
 import type { AgentEvent, Session, SessionSummary } from "../core/types.ts";
 import { parseSSE } from "../core/sse.ts";
 
+export interface RemoteModel {
+  ref: string;
+  provider: string;
+  model: string;
+  label?: string;
+  available?: boolean;
+  isDefault?: boolean;
+  source?: string;
+  apiKeyEnv?: string;
+  name?: string;
+  contextLength?: number;
+  promptPricePerMillion?: number;
+  completionPricePerMillion?: number;
+  free?: boolean;
+}
+
 export interface RemoteInfo {
   name: string;
   version: string;
   cwd: string;
   defaultModel: string | null;
-  models: Array<{
-    ref: string;
-    provider: string;
-    model: string;
-    label?: string;
-    available?: boolean;
-    isDefault?: boolean;
-  }>;
+  models: RemoteModel[];
+}
+
+export interface RemoteModelRefreshResult {
+  models: RemoteModel[];
+  warnings: string[];
+  refreshed: boolean;
+  provider?: string | null;
+  freeOnly?: boolean;
 }
 
 function normalizeBase(serverUrl: string): string {
@@ -55,6 +72,24 @@ export async function fetchRemoteInfo(
   }
   if (!response.ok) throw new Error(await responseError(response));
   return (await response.json()) as RemoteInfo;
+}
+
+/** Ask the server to fetch live model catalogs for its configured providers. */
+export async function refreshRemoteModels(
+  serverUrl: string,
+  token: string,
+  options: { provider?: string; free?: boolean; signal?: AbortSignal } = {},
+): Promise<RemoteModelRefreshResult> {
+  const base = normalizeBase(serverUrl);
+  const params = new URLSearchParams({ refresh: "1" });
+  if (options.provider?.trim()) params.set("provider", options.provider.trim());
+  if (options.free) params.set("free", "1");
+  const response = await fetch(`${base}/api/models?${params.toString()}`, {
+    headers: buildHeaders(token, false),
+    signal: options.signal,
+  });
+  if (!response.ok) throw new Error(await responseError(response));
+  return (await response.json()) as RemoteModelRefreshResult;
 }
 
 export async function listRemoteSessions(

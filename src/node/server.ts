@@ -14,7 +14,8 @@ import { connectMcpServers } from "./mcp.ts";
 import { SUBAGENT_TOOL_DEFINITION } from "../core/tools/subagent.ts";
 import { FileSessionStore } from "./session-store.ts";
 import { getDataDir } from "./paths.ts";
-import { listModelOptions } from "./models.ts";
+import { discoverModelOptions, listModelOptions } from "./models.ts";
+import { EMBEDDED_WEB_ASSETS } from "./embedded-web.ts";
 
 type Env = Record<string, string | undefined>;
 
@@ -62,18 +63,23 @@ const MIME_TYPES: Record<string, string> = {
 };
 
 async function findWebRoot(): Promise<string | undefined> {
-  const here = path.dirname(fileURLToPath(import.meta.url));
-  const candidates = [
-    path.resolve(here, "../web"),
-    path.resolve(here, "../../dist/web"),
-  ];
-  for (const candidate of candidates) {
-    try {
-      const stat = await fs.stat(path.join(candidate, "index.html"));
-      if (stat.isFile()) return candidate;
-    } catch {
-      // try next candidate
+  try {
+    const here = path.dirname(fileURLToPath(import.meta.url));
+    const candidates = [
+      path.resolve(here, "../web"),
+      path.resolve(here, "web"),
+      path.resolve(here, "../../dist/web"),
+    ];
+    for (const candidate of candidates) {
+      try {
+        const stat = await fs.stat(path.join(candidate, "index.html"));
+        if (stat.isFile()) return candidate;
+      } catch {
+        // try next candidate
+      }
     }
+  } catch {
+    // Single-executable/CJS builds may not have import.meta.url; embedded assets are used instead.
   }
   return undefined;
 }
@@ -124,7 +130,9 @@ export async function startServer(options: ServerOptions = {}): Promise<RunningS
   const cors = options.cors ?? config.server?.cors ?? env.FREECODE_CORS === "1";
   const host = options.host ?? env.FREECODE_HOST ?? config.server?.host ?? "127.0.0.1";
   const port = options.port ?? (env.FREECODE_PORT ? Number(env.FREECODE_PORT) : undefined) ?? config.server?.port ?? 4096;
-  const webRoot = await findWebRoot();
+  const hasEmbeddedWeb = Object.keys(EMBEDDED_WEB_ASSETS).length > 0;
+  const webRoot = hasEmbeddedWeb ? undefined : await findWebRoot();
+  const hasWeb = hasEmbeddedWeb || Boolean(webRoot);
   const activeSessions = new Set<string>();
 
   const corsHeaders: Record<string, string> = cors
@@ -158,11 +166,11 @@ export async function startServer(options: ServerOptions = {}): Promise<RunningS
   }
 
   async function serveStatic(req: http.IncomingMessage, res: http.ServerResponse, pathname: string): Promise<void> {
-    if (!webRoot) {
+    if (!hasWeb) {
       sendText(
         res,
         503,
-        "FreeCode web UI is not built. Run `npm run build` in the freecode checkout, or use the API under /api/.\n",
+        "FreeCode web UI is not built. Run `npm run build` (or `npm run build:lite` for a single-file executable) in the freecode checkout, or use the API under /api/.\n",
       );
       return;
     }
@@ -175,8 +183,40 @@ export async function startServer(options: ServerOptions = {}): Promise<RunningS
     }
     if (decoded === "/") decoded = "/index.html";
     const relative = decoded.replace(/^\/+/, "");
-    let filePath = path.resolve(webRoot, relative);
-    const relCheck = path.relative(webRoot, filePath);
+    if (relative.split("/").some((segment) => segment === "..")) {
+      sendText(res, 403, "Forbidden\n");
+      return;
+    }
+    if (hasEmbeddedWeb) {
+      let assetKey = relative;
+      if (!(assetKey in EMBEDDED_WEB_ASSETS)) {
+        if (!path.posix.extname(assetKey)) {
+          assetKey = "index.html";
+        } else {
+          sendText(res, 404, "Not found\n");
+          return;
+        }
+      }
+      const encoded = EMBEDDED_WEB_ASSETS[assetKey]!;
+      const content = Buffer.from(encoded, "base64");
+      const ext = path.posix.extname(assetKey).toLowerCase();
+      const headers: Record<string, string | number> = {
+        "content-type": MIME_TYPES[ext] ?? "application/octet-stream",
+        "content-length": content.length,
+        "cache-control": "no-cache",
+        "x-content-type-options": "nosniff",
+        ...corsHeaders,
+      };
+      if (!req.method || req.method === "GET" || req.method === "HEAD") {
+        res.writeHead(200, headers);
+        res.end(req.method === "HEAD" ? undefined : content);
+      } else {
+        sendText(res, 405, "Method not allowed\n");
+      }
+      return;
+    }
+    let filePath = path.resolve(webRoot!, relative);
+    const relCheck = path.relative(webRoot!, filePath);
     if (relCheck.startsWith("..") || path.isAbsolute(relCheck)) {
       sendText(res, 403, "Forbidden\n");
       return;
@@ -189,7 +229,7 @@ export async function startServer(options: ServerOptions = {}): Promise<RunningS
     }
     if (!stat || !stat.isFile()) {
       if (!path.extname(filePath)) {
-        filePath = path.join(webRoot, "index.html");
+        filePath = path.join(webRoot!, "index.html");
       } else {
         sendText(res, 404, "Not found\n");
         return;
@@ -442,16 +482,36 @@ export async function startServer(options: ServerOptions = {}): Promise<RunningS
         defaultModel: detectDefaultModel(config, env) ?? null,
         models: listModelOptions(config, env),
         features: {
-          web: Boolean(webRoot),
+          web: hasWeb,
           streaming: true,
           mcp: mcpServers,
           compaction: true,
+          modelDiscovery: true,
         },
       });
       return;
     }
 
     if (pathname === "/api/models" && method === "GET") {
+      const refresh = ["1", "true", "yes"].includes((query.get("refresh") ?? "").toLowerCase());
+      if (refresh) {
+        const provider = query.get("provider")?.trim() || undefined;
+        const free = ["1", "true", "yes"].includes((query.get("free") ?? "").toLowerCase());
+        let result;
+        try {
+          result = await discoverModelOptions(config, env, { provider, freeOnly: free });
+        } catch (error) {
+          throw new HttpError(400, errorPayload(error));
+        }
+        sendJson(res, 200, {
+          models: result.models,
+          warnings: result.warnings,
+          refreshed: true,
+          provider: provider ?? null,
+          freeOnly: free,
+        });
+        return;
+      }
       sendJson(res, 200, { models: listModelOptions(config, env) });
       return;
     }

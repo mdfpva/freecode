@@ -1,7 +1,9 @@
 import type { AgentEvent, PermissionRequest, Provider } from "../core/types.ts";
 import { runAgent, type AgentCompactionOptions, type AgentRunResult } from "../core/agent.ts";
 import { compactSession, type CompactionResult } from "../core/compaction.ts";
-import { resolveModel } from "../core/config.ts";
+import { resolveModel, resolveProviderConfig } from "../core/config.ts";
+import type { DiscoveredModel, DiscoverModelsOptions } from "../core/model-catalog.ts";
+import { fetchProviderModels } from "../core/model-catalog.ts";
 import { createProvider } from "../core/provider/index.ts";
 import { createCoreToolRegistry } from "../core/tools/registry.ts";
 import { createSubagentTool } from "../core/tools/subagent.ts";
@@ -9,7 +11,7 @@ import { buildSystemPrompt } from "../core/system-prompt.ts";
 import type { MemoryWorkspaceFs } from "../core/virtual-fs.ts";
 import type { Session } from "../core/types.ts";
 import type { WebSettings } from "./settings.ts";
-import { buildLocalConfig, localModelRef, validateLocalSettings } from "./settings.ts";
+import { buildLocalConfig, getProviderChoice, localModelRef, validateLocalSettings } from "./settings.ts";
 
 export const BROWSER_WORKSPACE_CWD = "/";
 
@@ -27,6 +29,20 @@ export interface LocalRunOptions {
   askPermission?: (request: PermissionRequest) => Promise<boolean>;
   onEvent: (event: AgentEvent) => void;
   saveSession: (session: Session) => Promise<void>;
+}
+
+/** Fetch live models for the current local-mode provider form values. */
+export async function discoverLocalModels(
+  settings: WebSettings,
+  options: DiscoverModelsOptions = {},
+): Promise<DiscoveredModel[]> {
+  const choice = getProviderChoice(settings.providerId);
+  if (choice.type !== "mock" && !settings.baseURL.trim() && !choice.baseURL) {
+    throw new Error(`Base URL is required for ${choice.label}.`);
+  }
+  const config = buildLocalConfig({ ...settings, providerId: choice.id, providerType: choice.type });
+  const resolved = resolveProviderConfig(config, choice.id, {});
+  return await fetchProviderModels(resolved, options);
 }
 
 export function createLocalProvider(settings: WebSettings): Provider {
