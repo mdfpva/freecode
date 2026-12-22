@@ -1,5 +1,6 @@
 import type { FreeCodeConfig } from "../core/config.ts";
 import { PROVIDER_PRESETS } from "../core/models.ts";
+import { parseKeyLines } from "../core/accounts.ts";
 import { safeStorage } from "./storage.ts";
 
 export interface WebSettings {
@@ -10,6 +11,8 @@ export interface WebSettings {
   smallModel: string;
   baseURL: string;
   apiKey: string;
+  /** Extra keys for the same provider, one per line; rotated automatically on quota/rate-limit errors. */
+  extraApiKeys: string;
   serverUrl: string;
   token: string;
   remoteCwd: string;
@@ -26,6 +29,7 @@ export const DEFAULT_SETTINGS: WebSettings = {
   smallModel: "",
   baseURL: "",
   apiKey: "",
+  extraApiKeys: "",
   serverUrl: "",
   token: "",
   remoteCwd: "",
@@ -136,6 +140,7 @@ export function loadSettings(): WebSettings {
       "smallModel",
       "baseURL",
       "apiKey",
+      "extraApiKeys",
       "serverUrl",
       "token",
       "remoteCwd",
@@ -167,6 +172,11 @@ export function buildLocalConfig(settings: WebSettings): FreeCodeConfig {
   const providerEntry: Record<string, unknown> = { type: settings.providerType };
   if (settings.baseURL.trim()) providerEntry.baseURL = settings.baseURL.trim();
   if (settings.apiKey.trim()) providerEntry.apiKey = settings.apiKey.trim();
+  const primaryKey = settings.apiKey.trim();
+  const extraKeys = parseKeyLines(settings.extraApiKeys ?? "").filter((key) => key !== primaryKey);
+  if (extraKeys.length > 0) {
+    providerEntry.accounts = extraKeys.map((apiKey) => ({ apiKey }));
+  }
   const config: FreeCodeConfig = {
     model: localModelRef(settings),
     provider: { [providerId]: providerEntry },

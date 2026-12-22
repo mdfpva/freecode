@@ -24,6 +24,13 @@ import { formatDiscoveredModel } from "../core/model-catalog.ts";
 import { runInteractive } from "./interactive.ts";
 import { runInit } from "./setup.ts";
 import { startServer } from "./server.ts";
+import {
+  addProviderAccount,
+  isSupportedLoginProvider,
+  listProviderAccounts,
+  loginOpenRouter,
+  removeProviderAccount,
+} from "./auth.ts";
 
 const COMMANDS = new Set([
   "run",
@@ -31,6 +38,7 @@ const COMMANDS = new Set([
   "sessions",
   "models",
   "config",
+  "auth",
   "init",
   "version",
   "help",
@@ -47,6 +55,12 @@ Usage:
   freecode models [--json]              List models and provider readiness
   freecode models --refresh [--provider <id>] [--free]
                                         Fetch the live model catalog from providers
+  freecode auth login [openrouter]      Sign in via browser/OAuth and save a key
+  freecode auth add <provider> --api-key <key> [--label <name>]
+                                        Store another key for a provider
+  freecode auth list [provider]         List configured accounts with masked keys
+  freecode auth remove <provider> <index|label>
+                                        Remove a stored key from the config file
   freecode config [path|--json]         Show effective config (secrets redacted)
   freecode serve [options]              Start HTTP API + mobile-friendly web UI/PWA
   freecode version                      Show version
@@ -71,6 +85,17 @@ Init options (guided setup; flags skip the matching questions):
       --small-model <model>      Fast model for titles/compaction (same provider)
       --project                  Write ./freecode.json instead of global config
       --auto                     Auto-approve "ask" permissions by default
+      --login                    Sign in with OpenRouter in the browser (no key paste)
+      --manual                   Headless sign-in: print URL and paste the code/redirect URL
+      --no-browser               Do not launch a browser automatically (OAuth callback only)
+
+Auth options:
+      --label <name>             Account label (stored with the key)
+      --api-key-env <VAR>        Store an environment variable reference instead of a literal key
+      --type <openai|anthropic>  Provider type when adding a new custom provider
+      --base-url <url>           Base URL when adding a new custom provider
+      --project                  Write ./freecode.json instead of global config
+      --manual / --no-browser    Control the browser sign-in flow (see above)
 
 Models discovery options:
       --refresh                  Fetch live models (OpenRouter catalog works without a key)
@@ -86,11 +111,15 @@ Serve options:
 Environment:
   ANTHROPIC_API_KEY, OPENAI_API_KEY, OPENROUTER_API_KEY, DEEPSEEK_API_KEY,
   GROQ_API_KEY, MISTRAL_API_KEY, XAI_API_KEY, OLLAMA_HOST, FREECODE_MODEL,
-  FREECODE_AUTO, FREECODE_CONFIG, FREECODE_CONFIG_DIR, FREECODE_DATA_DIR
+  FREECODE_AUTO, FREECODE_CONFIG, FREECODE_CONFIG_DIR, FREECODE_DATA_DIR,
+  BROWSER (browser command for OAuth sign-in),
+  FREECODE_OAUTH_AUTHORIZE_URL / FREECODE_OAUTH_EXCHANGE_URL (self-hosted/test overrides)
 
 Examples:
-  freecode init                              # guided provider/model setup
-  freecode init --provider openrouter --api-key sk-or-... --model anthropic/claude-sonnet-4.5
+  freecode init                              # guided provider/model setup (offers OpenRouter browser sign-in)
+  freecode init --provider openrouter --login --model anthropic/claude-sonnet-4.5
+  freecode auth login openrouter --label personal
+  freecode auth add openrouter --api-key sk-or-... --label work
   freecode models --refresh --provider openrouter --free
   freecode run --model mock/echo "hello"     # offline demo, no API key needed
   freecode serve --host 0.0.0.0 --port 4096  # open the web UI from a phone/tablet
@@ -112,9 +141,15 @@ interface ParsedArgs {
   token?: string;
   provider?: string;
   apiKey?: string;
+  apiKeyEnv?: string;
+  label?: string;
+  type?: string;
   baseURL?: string;
   smallModel?: string;
   project?: boolean;
+  login?: boolean;
+  manual?: boolean;
+  noBrowser?: boolean;
   refresh?: boolean;
   freeOnly?: boolean;
   help: boolean;
@@ -202,6 +237,15 @@ function parseArgs(argv: string[]): ParsedArgs {
         case "--api-key":
           parsed.apiKey = takeValue();
           break;
+        case "--api-key-env":
+          parsed.apiKeyEnv = takeValue();
+          break;
+        case "--label":
+          parsed.label = takeValue();
+          break;
+        case "--type":
+          parsed.type = takeValue();
+          break;
         case "--base-url":
           parsed.baseURL = takeValue();
           break;
@@ -210,6 +254,15 @@ function parseArgs(argv: string[]): ParsedArgs {
           break;
         case "--project":
           parsed.project = true;
+          break;
+        case "--login":
+          parsed.login = true;
+          break;
+        case "--manual":
+          parsed.manual = true;
+          break;
+        case "--no-browser":
+          parsed.noBrowser = true;
           break;
         case "--refresh":
           parsed.refresh = true;
@@ -670,7 +723,154 @@ async function commandInit(
     model: parsed.model,
     smallModel: parsed.smallModel,
     auto: parsed.auto,
+    login: parsed.login,
+    manual: parsed.manual,
+    noBrowser: parsed.noBrowser,
   });
+}
+
+async function commandAuth(
+  parsed: ParsedArgs,
+  env: Record<string, string | undefined>,
+): Promise<number> {
+  const sub = (parsed.positionals[0] ?? "list").toLowerCase();
+  const providerArg = parsed.positionals[1] ?? parsed.provider;
+
+  if (sub === "login") {
+    const provider = (providerArg ?? "openrouter").trim().toLowerCase();
+    if (!isSupportedLoginProvider(provider)) {
+      throw new Error(
+        `Browser login is only available for OpenRouter (requested "${provider}"). Use \`freecode auth add ${provider} --api-key <key>\` for other providers.`,
+      );
+    }
+    const output = parsed.json ? process.stderr : process.stdout;
+    const result = await loginOpenRouter({
+      cwd: process.cwd(),
+      env,
+      configPath: parsed.configPath,
+      project: parsed.project,
+      label: parsed.label,
+      keyLabel: parsed.label?.trim() || "FreeCode",
+      manual: parsed.manual,
+      noBrowser: parsed.noBrowser,
+      log: (message) => output.write(`${message}\n`),
+      output,
+    });
+    if (parsed.json) {
+      process.stdout.write(`${JSON.stringify(result, null, 2)}\n`);
+      return 0;
+    }
+    process.stdout.write(
+      `\nSigned in to OpenRouter: saved ${result.savedAs === "primary" ? "the primary key" : `account${result.label ? ` "${result.label}"` : ""}`} (${result.maskedKey}) to ${result.configPath}\n` +
+        `Configured keys for openrouter: ${result.accountCount}. Add more with \`freecode auth login openrouter --label work\` or \`freecode auth add openrouter --api-key <key>\`.\n`,
+    );
+    return 0;
+  }
+
+  if (sub === "add") {
+    if (!providerArg) {
+      throw new Error(
+        "Usage: freecode auth add <provider> --api-key <key> [--label <name>] [--api-key-env <VAR>]",
+      );
+    }
+    let apiKey = parsed.apiKey;
+    if (apiKey === "-") apiKey = (await readStdin()).trim();
+    if ((apiKey === undefined || apiKey === "") && !parsed.apiKeyEnv) {
+      throw new Error("Pass --api-key <key> (or - to read stdin) or --api-key-env <VAR>.");
+    }
+    if (parsed.type && !["openai", "anthropic", "mock"].includes(parsed.type)) {
+      throw new Error("--type must be openai, anthropic, or mock.");
+    }
+    const result = await addProviderAccount({
+      cwd: process.cwd(),
+      env,
+      configPath: parsed.configPath,
+      project: parsed.project,
+      providerId: providerArg,
+      apiKey: apiKey || undefined,
+      apiKeyEnv: parsed.apiKeyEnv,
+      label: parsed.label,
+      baseURL: parsed.baseURL,
+      type: parsed.type as "openai" | "anthropic" | "mock" | undefined,
+    });
+    if (parsed.json) {
+      process.stdout.write(`${JSON.stringify(result, null, 2)}\n`);
+      return 0;
+    }
+    const shown = result.maskedKey
+      ? `key ${result.maskedKey}`
+      : `environment variable ${result.apiKeyEnv}`;
+    process.stdout.write(
+      `Added ${shown}${result.label ? ` (${result.label})` : ""} to provider "${result.providerId}" as ${result.savedAs === "primary" ? "the primary key" : result.accountCount > 1 ? "the next fallback account" : "an account"} (${result.accountCount} configured).\n` +
+        `Saved to ${result.configPath}\n`,
+    );
+    return 0;
+  }
+
+  if (sub === "list" || sub === "ls") {
+    const listings = await listProviderAccounts({
+      cwd: process.cwd(),
+      env,
+      configPath: parsed.configPath,
+      project: parsed.project,
+      providerId: providerArg,
+    });
+    if (parsed.json) {
+      process.stdout.write(`${JSON.stringify({ providers: listings }, null, 2)}\n`);
+      return 0;
+    }
+    if (listings.length === 0) {
+      process.stdout.write(
+        "No provider accounts configured. Run `freecode auth login openrouter` or `freecode auth add <provider> --api-key <key>`.\n",
+      );
+      return 0;
+    }
+    for (const listing of listings) {
+      process.stdout.write(`${listing.id} (${listing.type})\n`);
+      if (listing.accounts.length === 0) {
+        process.stdout.write("  (no usable keys)\n");
+        continue;
+      }
+      for (const account of listing.accounts) {
+        const parts: string[] = [];
+        if (account.label) parts.push(account.label);
+        parts.push(account.maskedKey);
+        if (account.apiKeyEnv) parts.push(`env:${account.apiKeyEnv}`);
+        process.stdout.write(`  ${account.index}. ${parts.join(" · ")} [${account.source}]\n`);
+      }
+    }
+    return 0;
+  }
+
+  if (sub === "remove" || sub === "rm") {
+    const selector = parsed.positionals[2] ?? parsed.label;
+    if (!providerArg || !selector) {
+      throw new Error("Usage: freecode auth remove <provider> <index|label>");
+    }
+    const result = await removeProviderAccount({
+      cwd: process.cwd(),
+      env,
+      configPath: parsed.configPath,
+      project: parsed.project,
+      providerId: providerArg,
+      selector,
+    });
+    if (parsed.json) {
+      process.stdout.write(`${JSON.stringify(result, null, 2)}\n`);
+      return 0;
+    }
+    const shown = result.removed.maskedKey
+      ? ` (${result.removed.maskedKey})`
+      : result.removed.apiKeyEnv
+        ? ` (env:${result.removed.apiKeyEnv})`
+        : "";
+    process.stdout.write(
+      `Removed ${result.removed.label ?? result.removed.slot}${shown} from "${result.providerId}". ${result.remaining} stored key${result.remaining === 1 ? "" : "s"} remaining.\n`,
+    );
+    return 0;
+  }
+
+  throw new Error(`Unknown auth subcommand: ${sub}. Use login, add, list, or remove.`);
 }
 
 async function commandModels(
@@ -830,6 +1030,9 @@ export async function main(argv: string[] = process.argv.slice(2)): Promise<numb
     }
     if (parsed.command === "init") {
       return await commandInit(parsed, env);
+    }
+    if (parsed.command === "auth") {
+      return await commandAuth(parsed, env);
     }
     if (parsed.command === "models") {
       const loaded = await loadConfig({

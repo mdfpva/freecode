@@ -266,6 +266,17 @@
             />
             <span id="baseurl-hint" class="field-hint"></span>
           </label>
+          <div id="openrouter-login-row" class="field hidden">
+            <span class="field-label">OpenRouter account</span>
+            <div class="connect-row">
+              <button id="btn-openrouter-login" class="btn small" type="button">
+                Sign in with OpenRouter
+              </button>
+              <span id="openrouter-login-status" class="field-hint">
+                Opens OpenRouter in this browser and stores the created key here.
+              </span>
+            </div>
+          </div>
           <label class="field">
             <span id="apikey-label" class="field-label">API key</span>
             <input
@@ -277,6 +288,22 @@
               autocapitalize="off"
               spellcheck="false"
             />
+          </label>
+          <label class="field">
+            <span class="field-label">Additional API keys (optional, one per line)</span>
+            <textarea
+              id="set-extra-keys"
+              class="text-input mono extra-keys"
+              rows="3"
+              placeholder="sk-or-...&#10;sk-or-..."
+              autocomplete="off"
+              autocapitalize="off"
+              spellcheck="false"
+            ></textarea>
+            <span class="field-hint">
+              Extra keys for other accounts of the same provider. If the active key is rate-limited
+              or out of credits, FreeCode retries the request on the next key without losing context.
+            </span>
           </label>
           <p id="provider-note" class="note"></p>
           <p class="note subtle">

@@ -1521,6 +1521,12 @@ body.files-hidden .files-panel {
   outline: none;
 }
 
+.extra-keys {
+  min-height: 76px;
+  resize: vertical;
+  line-height: 1.4;
+}
+
 @media (min-width: 640px) {
   .text-input {
     font-size: 14px;

@@ -1,13 +1,15 @@
-import fs from "node:fs/promises";
 import path from "node:path";
 import readline from "node:readline";
 import type { FreeCodeConfig } from "../core/config.ts";
 import type { ProviderType } from "../core/types.ts";
 import { resolveProviderConfig } from "../core/config.ts";
+import { maskSecret } from "../core/accounts.ts";
 import { getPreset } from "../core/models.ts";
 import type { DiscoveredModel } from "../core/model-catalog.ts";
 import { fetchProviderModels, formatContextLength } from "../core/model-catalog.ts";
 import { getConfigDir } from "./paths.ts";
+import { obtainOpenRouterKey } from "./auth.ts";
+import { isRecord, readRawConfig, resolveConfigTarget, writeRawConfig } from "./config-file.ts";
 
 type Env = Record<string, string | undefined>;
 
@@ -22,6 +24,11 @@ export interface InitOptions {
   model?: string;
   smallModel?: string;
   auto?: boolean;
+  /** Sign in with OpenRouter in the browser instead of pasting a key. */
+  login?: boolean;
+  /** Use manual copy/paste for browser sign-in (headless environments). */
+  manual?: boolean;
+  noBrowser?: boolean;
   timeoutMs?: number;
 }
 
@@ -124,10 +131,6 @@ const SETUP_PROVIDERS: SetupProvider[] = [
   },
 ];
 
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
-}
-
 function findSetupProvider(input: string): SetupProvider | undefined {
   const normalized = input.trim().toLowerCase();
   if (!normalized) return undefined;
@@ -185,30 +188,6 @@ function filterDiscovered(models: DiscoveredModel[], query: string): DiscoveredM
   });
 }
 
-function defaultTargetPath(options: InitOptions, env: Env): Promise<string> {
-  if (options.configPath) return Promise.resolve(path.resolve(options.cwd, options.configPath));
-  if (options.project) return Promise.resolve(path.join(path.resolve(options.cwd), "freecode.json"));
-  return Promise.resolve(path.join(getConfigDir(env), "config.json"));
-}
-
-async function readExistingConfig(filePath: string): Promise<Record<string, unknown>> {
-  try {
-    const raw = await fs.readFile(filePath, "utf8");
-    const parsed: unknown = JSON.parse(raw);
-    if (!isRecord(parsed)) {
-      throw new Error(`Existing config ${filePath} must contain a JSON object.`);
-    }
-    return parsed;
-  } catch (error) {
-    const code = (error as NodeJS.ErrnoException).code;
-    if (code === "ENOENT") return {};
-    if (error instanceof SyntaxError) {
-      throw new Error(`Existing config ${filePath} is not valid JSON: ${error.message}`);
-    }
-    throw error;
-  }
-}
-
 /**
  * Guided configuration wizard used by `freecode init`. Writes (or updates) a JSON config file
  * with a provider, model, optional small model, and optional auto-approve preference.
@@ -253,7 +232,12 @@ export async function runInit(options: InitOptions): Promise<number> {
 
   try {
     output.write(`FreeCode setup\n`);
-    let targetPath = await defaultTargetPath(options, env);
+    let targetPath = resolveConfigTarget({
+      cwd: options.cwd,
+      env,
+      configPath: options.configPath,
+      project: options.project,
+    });
     if (!options.configPath && !options.project && !batch) {
       const location = await ask(
         `Save config to global (${path.join(getConfigDir(env), "config.json")}) or project (./freecode.json)? [global/project]`,
@@ -307,30 +291,68 @@ export async function runInit(options: InitOptions): Promise<number> {
 
     let apiKey = options.apiKey?.trim() || "";
     if (!apiKey && provider.type !== "mock") {
-      if (batch && options.apiKey !== undefined) {
-        // Explicit empty flag means "use environment variable / no stored key".
-      } else if (batch) {
-        // Batch mode with a provider flag: rely on environment variables unless --api-key was given.
-      } else if (keyOptional) {
-        if (keyEnv && env[keyEnv]) {
+      if (provider.key === "openrouter") {
+        let tryLogin = Boolean(options.login);
+        if (!tryLogin && !batch) {
+          const answer = await ask(
+            `Sign in with OpenRouter in your browser to create a FreeCode API key? [Y/n]`,
+            "y",
+          );
+          tryLogin = !/^n(o)?$/i.test(answer);
+        }
+        if (tryLogin) {
+          output.write(`\nStarting OpenRouter sign-in...\n`);
+          try {
+            const obtained = await obtainOpenRouterKey({
+              env,
+              manual: options.manual,
+              noBrowser: options.noBrowser,
+              keyLabel: "FreeCode",
+              log: (message) => output.write(`${message}\n`),
+              promptForCode: async (authUrl) => {
+                output.write(
+                  `\nOpen this URL in your browser to sign in to OpenRouter:\n\n${authUrl}\n\n`,
+                );
+                return await ask(`Paste the authorization code (or the full redirect URL):`);
+              },
+            });
+            apiKey = obtained.key;
+            output.write(`Signed in to OpenRouter (key ${maskSecret(apiKey)}).\n`);
+          } catch (error) {
+            output.write(
+              `OpenRouter sign-in failed: ${error instanceof Error ? error.message : String(error)}\n`,
+            );
+            if (batch) throw error;
+            output.write(`Falling back to manual API key entry.\n`);
+          }
+        }
+      }
+      if (!apiKey) {
+        if (batch && options.apiKey !== undefined) {
+          // Explicit empty flag means "use environment variable / no stored key".
+        } else if (batch) {
+          // Batch mode with a provider flag: rely on environment variables unless --api-key was given.
+        } else if (keyOptional) {
+          if (keyEnv && env[keyEnv]) {
+            const answer = await ask(
+              `API key (press Enter to use $${keyEnv} from the environment, or paste a key)`,
+            );
+            if (answer) apiKey = answer;
+          } else if (provider.custom) {
+            const answer = await ask(`API key (optional)`, "");
+            if (answer) apiKey = answer;
+          }
+        } else if (keyEnv && env[keyEnv]) {
           const answer = await ask(
             `API key (press Enter to use $${keyEnv} from the environment, or paste a key)`,
           );
           if (answer) apiKey = answer;
-        } else if (provider.custom) {
-          const answer = await ask(`API key (optional)`, "");
+        } else {
+          const answer = await ask(`API key (leave blank to set $${keyEnv ?? "API_KEY"} later)`);
           if (answer) apiKey = answer;
-        }
-      } else if (keyEnv && env[keyEnv]) {
-        const answer = await ask(
-          `API key (press Enter to use $${keyEnv} from the environment, or paste a key)`,
-        );
-        if (answer) apiKey = answer;
-      } else {
-        const answer = await ask(`API key (leave blank to set $${keyEnv ?? "API_KEY"} later)`);
-        if (answer) apiKey = answer;
-        if (!apiKey) {
-          output.write(`No key saved; set ${keyEnv ?? "the provider API key"} before using this provider.\n`);
+          if (!apiKey) {
+            output.write(`No key saved; set ${keyEnv ?? "the provider API key"} before using this provider.\n`);
+          }
         }
       }
     }
@@ -435,7 +457,7 @@ export async function runInit(options: InitOptions): Promise<number> {
       autoApprove = /^y(es)?$/i.test(answer);
     }
 
-    const existing = await readExistingConfig(targetPath);
+    const existing = await readRawConfig(targetPath);
     const next = { ...existing };
     next.model = modelRef;
     if (smallModelRef) next.smallModel = smallModelRef;
@@ -463,13 +485,7 @@ export async function runInit(options: InitOptions): Promise<number> {
       throw new Error(`Invalid model "${modelRef}". Expected provider/model.`);
     }
 
-    await fs.mkdir(path.dirname(targetPath), { recursive: true });
-    await fs.writeFile(targetPath, `${JSON.stringify(next, null, 2)}\n`, { encoding: "utf8", mode: 0o600 });
-    try {
-      await fs.chmod(targetPath, 0o600);
-    } catch {
-      // Best effort on platforms without POSIX permissions.
-    }
+    await writeRawConfig(targetPath, next);
 
     output.write(`\nSaved configuration to ${targetPath}\n`);
     output.write(`  model: ${modelRef}\n`);

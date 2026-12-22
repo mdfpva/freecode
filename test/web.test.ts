@@ -38,6 +38,13 @@ import {
   refreshRemoteModels,
 } from "../src/web/remote.ts";
 import {
+  applyWebLoginDraft,
+  clearPendingWebLogin,
+  handleOpenRouterCallback,
+  startOpenRouterWebLogin,
+  type PendingWebOAuth,
+} from "../src/web/oauth.ts";
+import {
   collect,
   makeTempDir,
   readRequestBody,
@@ -150,6 +157,106 @@ describe("web settings helpers", () => {
       );
     } finally {
       await catalogServer.close();
+    }
+  });
+
+  it("builds and round-trips multi-key local settings", () => {
+    const multi = settingsWith({
+      providerId: "openrouter",
+      providerType: "openai",
+      modelId: "anthropic/claude-sonnet-4.5",
+      apiKey: "sk-primary",
+      extraApiKeys: "sk-primary\nsk-work\nsk-team\nsk-work\n",
+    });
+    saveSettings(multi);
+    assert.deepEqual(loadSettings(), multi);
+    const config = buildLocalConfig(multi);
+    assert.deepEqual(config.provider?.openrouter, {
+      type: "openai",
+      apiKey: "sk-primary",
+      accounts: [{ apiKey: "sk-work" }, { apiKey: "sk-team" }],
+    });
+    assert.doesNotThrow(() => validateLocalSettings(multi));
+
+    const applied = applyWebLoginDraft(
+      multi,
+      "sk-signed-in",
+      {
+        mode: "local",
+        modelId: "openai/gpt-4.1",
+        smallModel: "openai/gpt-4.1-mini",
+        baseURL: "https://openrouter.ai/api/v1",
+        extraApiKeys: "sk-backup",
+      },
+    );
+    assert.equal(applied.providerId, "openrouter");
+    assert.equal(applied.apiKey, "sk-signed-in");
+    assert.equal(applied.modelId, "openai/gpt-4.1");
+    assert.equal(applied.smallModel, "openai/gpt-4.1-mini");
+    assert.equal(applied.extraApiKeys, "sk-backup");
+    assert.deepEqual(buildLocalConfig(applied).provider?.openrouter?.accounts, [{ apiKey: "sk-backup" }]);
+    saveSettings(DEFAULT_SETTINGS);
+  });
+
+  it("handles browser OAuth callback state and key exchange", async () => {
+    clearPendingWebLogin();
+    const exchangeServer = await startTestHttpServer(async (req, res) => {
+      const body = JSON.parse(await readRequestBody(req)) as Record<string, unknown>;
+      assert.equal(body.code, "browser-code");
+      assert.equal(body.code_challenge_method, "S256");
+      assert.equal(typeof body.code_verifier, "string");
+      res.writeHead(200, { "content-type": "application/json" });
+      res.end(JSON.stringify({ key: "sk-browser-key" }));
+    });
+    try {
+      const draft = {
+        mode: "local" as const,
+        modelId: "anthropic/claude-sonnet-4.5",
+        smallModel: "",
+        baseURL: "",
+        extraApiKeys: "sk-backup",
+      };
+      const started = await startOpenRouterWebLogin({
+        callbackUrl: "https://app.example/",
+        authUrl: "https://auth.example/auth",
+        draft,
+        state: "fixed-state",
+      });
+      const auth = new URL(started.authUrl);
+      assert.equal(auth.searchParams.get("callback_url"), "https://app.example/");
+      assert.equal(auth.searchParams.get("state"), "fixed-state");
+
+      const completed = await handleOpenRouterCallback(
+        "?code=browser-code&state=fixed-state",
+        { exchangeUrl: exchangeServer.url },
+      );
+      assert.equal(completed?.key, "sk-browser-key");
+      assert.deepEqual(completed?.draft, draft);
+
+      await assert.rejects(
+        () => handleOpenRouterCallback("?code=late&state=fixed-state", { exchangeUrl: exchangeServer.url }),
+        /expired or was started in another browser/,
+      );
+      clearPendingWebLogin();
+
+      await startOpenRouterWebLogin({
+        callbackUrl: "https://app.example/",
+        authUrl: "https://auth.example/auth",
+        draft,
+        state: "good-state",
+      });
+      await assert.rejects(
+        () => handleOpenRouterCallback("?code=x&state=bad-state", { exchangeUrl: exchangeServer.url }),
+        /state did not match/,
+      );
+      await assert.rejects(
+        () => handleOpenRouterCallback("?error=access_denied&error_description=No&state=good-state"),
+        /access_denied \(No\)/,
+      );
+      assert.equal(await handleOpenRouterCallback("?mode=local"), null);
+      clearPendingWebLogin();
+    } finally {
+      await exchangeServer.close();
     }
   });
 

@@ -3,7 +3,12 @@
   "smallModel": "openrouter/anthropic/claude-3.5-haiku",
   "provider": {
     "openrouter": {
-      "apiKey": "${OPENROUTER_API_KEY}"
+      "apiKey": "${OPENROUTER_API_KEY}",
+      "accounts": [
+        { "label": "personal", "apiKey": "${OPENROUTER_PERSONAL_API_KEY}" },
+        { "label": "work", "apiKey": "${OPENROUTER_WORK_API_KEY}" },
+        { "label": "team", "apiKeyEnv": "OPENROUTER_TEAM_API_KEY" }
+      ]
     },
     "openai": {
       "apiKey": "${OPENAI_API_KEY}"

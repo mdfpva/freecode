@@ -102,6 +102,15 @@ Serve options: `--host <host>` (default `127.0.0.1`), `--port <port>` (default `
 
 `init` options: `--provider <id>` (`openrouter`, `anthropic`, `openai`, `deepseek`, `groq`, `mistral`, `xai`, `ollama`, `custom-openai`, `custom-anthropic`, or `mock`), `--api-key <key>`, `--base-url <url>`, `--model <provider/model>` (or a bare ID for the chosen provider), `--small-model <model>`, `--project` (write `./freecode.json` instead of the global config), `--auto`, and `--config <path>`. Flags skip the matching questions; with a provider plus `--model` (or `--provider mock`) setup runs non-interactively. Custom/OpenAI/Anthropic presets and `OPENROUTER_API_KEY` etc. are validated before writing, the config is written with mode `0600` on POSIX, and the API key is never echoed in output. Existing unrelated config fields are preserved.
 
+Browser sign-in and multiple accounts:
+
+- `freecode auth login openrouter [--label name] [--manual|--no-browser]` uses OpenRouter's OAuth PKCE flow, receives a user-owned API key, and adds it to the provider account pool. `freecode init --provider openrouter --login [--manual]` offers the same flow during guided setup. Loopback callback sign-in opens a browser automatically; `--manual` is for headless/remote terminals and prints the authorization URL for copy/paste of the code or redirect URL.
+- `freecode auth add <provider> --api-key <key> [--label name] [--project|--config <path>]` and `--api-key-env <VAR>` add primary/backup credentials. Literal keys are stored in config mode `0600` on POSIX; env references keep the key out of the config file.
+- `freecode auth list [provider] [--json]` shows masked account keys, labels, sources, and env names. `freecode auth remove <provider> <index|label>` removes one stored account.
+- Browser/PWA Settings has **Sign in with OpenRouter** plus an **Additional API keys** field (one key per line). Keys are kept in browser `localStorage`; the primary key and extra keys for the same provider form a key pool.
+- On HTTP 401/402/429 or clear quota/billing/auth wording, the provider wrapper switches to the next account before emitting a stream event. 429 accounts cool down for 60 seconds; exhausted/invalid accounts are skipped for the run. The original request and full conversation context are retried verbatim, so switching accounts does not restart or compact away user context. The active key-pool provider is reused across main, title, compaction, and subagent calls for the same provider.
+
+
 `models` options: `--json`, `--refresh` (fetch live catalogs), `--provider <id>` (query one provider, including a public catalog with no key such as OpenRouter), and `--free` (keep only models marked free).
 
 In `--json` mode, `freecode run` prints one `AgentEvent` JSON object per line: `user-message`, `step-start`, `text-delta`, `assistant-message`, `tool-call`, `tool-result`, `permission-denied`, `compaction`, `step-finish`, `error`, `done`. Prompts can also be piped through stdin:
@@ -172,7 +181,7 @@ See [`freecode.example.json`](./freecode.example.json) for a complete example. S
 | --- | --- |
 | `model` | Default model ref (`provider/model`) |
 | `smallModel` | Optional model ref (`provider/model`) used to generate concise titles for new sessions and compaction summaries (see [Automatic session titles](#automatic-session-titles) and [Context compaction](#context-compaction)) |
-| `provider` | Map of provider id → `{ type, baseURL, apiKey, apiKeyEnv, headers, models, defaultModel, enabled }` |
+| `provider` | Map of provider id → `{ type, baseURL, apiKey, apiKeyEnv, accounts, headers, models, defaultModel, enabled }`; `accounts` is an array of `{ label, apiKey, apiKeyEnv }` entries for the same provider |
 | `permission` | Map of permission kind or tool name → `"allow" \| "ask" \| "deny"` |
 | `instructions` | Extra instruction files or glob patterns to include in the system prompt |
 | `agent.maxSteps` | Maximum agent loop steps (default 40 in CLI/server; browser local mode uses 24) |
@@ -335,7 +344,7 @@ Node.js cannot run on iOS, so use the web app/PWA in Safari (or Chrome/Edge on i
 
 - FreeCode is a coding agent: anyone who can send prompts to a server can read and modify files in its workspace, run shell commands, and make network requests with the server's privileges. Treat the server token like an SSH key.
 - `freecode serve` binds to `127.0.0.1` by default. Use `--host 0.0.0.0` only with `--token` (or `FREECODE_SERVER_TOKEN`) on networks you trust, and prefer HTTPS in front of it for remote access.
-- Browser local mode stores provider API keys and conversation data in `localStorage`; anyone with access to that browser profile (or a script injected into the page) can read them. Clear local data when using shared devices. `freecode init` writes API keys into the config file with mode `0600` on POSIX when `--api-key` (or an interactive key) is used; prefer environment variables or `${VAR}` references in shared checkouts, and never commit a config containing a plaintext key.
+- Browser local mode stores provider API keys (including `extraApiKeys`) and conversation data in `localStorage`; anyone with access to that browser profile (or a script injected into the page) can read them. Clear local data when using shared devices. `freecode init` writes API keys into the config file with mode `0600` on POSIX when `--api-key` (or an interactive key) is used; prefer environment variables or `${VAR}` references in shared checkouts, and never commit a config containing a plaintext key.
 - Android APKs built by `scripts/build-apk.mjs` request network access and permit cleartext traffic so local/LAN providers and `freecode serve` work; only install APKs signed by a key you trust. The default debug keystore is for local testing only.
 - `webfetch` lets the model make outbound HTTP requests from the machine running the agent.
 - MCP servers run with your user's privileges. Local servers are arbitrary programs launched whenever a Node agent runtime is created (`run`, interactive sessions, `serve` prompts, and `/api/tools`; `freecode models`, `config`, and `sessions` do not start them), and remote servers receive whatever headers you configure. Only enable servers you trust; MCP tool calls still respect `mcp` permissions and plan mode.

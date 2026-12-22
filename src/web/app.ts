@@ -35,6 +35,12 @@ import {
 import type { DiscoveredModel } from "../core/model-catalog.ts";
 import { formatDiscoveredModel } from "../core/model-catalog.ts";
 import { COMPACTION_PREFIX, isCompactionSummary } from "../core/compaction.ts";
+import { maskSecret } from "../core/accounts.ts";
+import {
+  applyWebLoginDraft,
+  handleOpenRouterCallback,
+  startOpenRouterWebLogin,
+} from "./oauth.ts";
 import * as remote from "./remote.ts";
 import { safeStorage } from "./storage.ts";
 
@@ -111,6 +117,10 @@ const modelPickerSelect = byId<HTMLSelectElement>("model-picker");
 const modelCatalogStatusEl = byId<HTMLSpanElement>("model-catalog-status");
 const baseURLInput = byId<HTMLInputElement>("set-baseurl");
 const apiKeyInput = byId<HTMLInputElement>("set-apikey");
+const extraKeysInput = byId<HTMLTextAreaElement>("set-extra-keys");
+const btnOpenRouterLogin = byId<HTMLButtonElement>("btn-openrouter-login");
+const openRouterLoginRow = byId<HTMLDivElement>("openrouter-login-row");
+const openRouterLoginStatusEl = byId<HTMLSpanElement>("openrouter-login-status");
 const providerNoteEl = byId<HTMLParagraphElement>("provider-note");
 const baseurlHintEl = byId<HTMLSpanElement>("baseurl-hint");
 const apikeyLabelEl = byId<HTMLSpanElement>("apikey-label");
@@ -171,6 +181,8 @@ interface ToolCardElements {
 type ToolStatus = "ok" | "error" | "denied";
 
 const SETTINGS_KEY = "freecode.settings.v1";
+const OPENROUTER_LOGIN_HINT =
+  "Opens OpenRouter in this browser and stores the created key here.";
 
 /* -------------------------------------------------------------------------- */
 /* Small utilities                                                            */
@@ -1308,6 +1320,7 @@ async function fetchLocalCatalog(): Promise<void> {
     smallModel: smallModelInput.value.trim(),
     baseURL: baseURLInput.value.trim(),
     apiKey: apiKeyInput.value.trim(),
+    extraApiKeys: extraKeysInput.value,
   };
   btnFetchModels.disabled = true;
   setCatalogStatus(`Fetching models from ${choice.label}…`, false);
@@ -1413,6 +1426,10 @@ function updateProviderFields(): void {
   const isMock = choice.type === "mock";
   baseURLInput.closest(".field")?.classList.toggle("hidden", isMock);
   apiKeyInput.closest(".field")?.classList.toggle("hidden", isMock);
+  extraKeysInput.closest(".field")?.classList.toggle("hidden", isMock);
+  openRouterLoginRow.classList.toggle("hidden", choice.id !== "openrouter");
+  openRouterLoginStatusEl.classList.remove("error");
+  openRouterLoginStatusEl.textContent = OPENROUTER_LOGIN_HINT;
   baseURLInput.placeholder =
     choice.baseURL || (choice.needsBaseURL ? "https://api.example.com/v1" : "https://…");
   baseurlHintEl.textContent = choice.needsBaseURL
@@ -1486,6 +1503,7 @@ function fillSettingsForm(): void {
   smallModelInput.value = settings.smallModel;
   baseURLInput.value = settings.baseURL;
   apiKeyInput.value = settings.apiKey;
+  extraKeysInput.value = settings.extraApiKeys;
   serverURLInput.value =
     settings.serverUrl || (/^https?:$/.test(location.protocol) ? location.origin : "");
   tokenInput.value = settings.token;
@@ -1505,6 +1523,37 @@ function fillSettingsForm(): void {
   }
   // Avoid clobbering the server URL with same-origin default when remote info exists.
   if (settings.serverUrl) serverURLInput.value = settings.serverUrl;
+}
+
+async function beginOpenRouterWebLogin(): Promise<void> {
+  setSettingsError("");
+  const choice = getProviderChoice(providerSelect.value);
+  if (choice.id !== "openrouter") {
+    setSettingsError("Browser sign-in is available for OpenRouter. Select OpenRouter first.");
+    return;
+  }
+  btnOpenRouterLogin.disabled = true;
+  openRouterLoginStatusEl.classList.remove("error");
+  openRouterLoginStatusEl.textContent = "Redirecting to OpenRouter…";
+  const callbackUrl = `${location.origin}${location.pathname}`;
+  try {
+    const { authUrl } = await startOpenRouterWebLogin({
+      callbackUrl,
+      draft: {
+        mode: modeRadios.find((radio) => radio.checked)?.value === "remote" ? "remote" : "local",
+        modelId: modelInput.value.trim(),
+        smallModel: smallModelInput.value.trim(),
+        baseURL: baseURLInput.value.trim(),
+        extraApiKeys: extraKeysInput.value,
+      },
+    });
+    location.assign(authUrl);
+  } catch (error) {
+    btnOpenRouterLogin.disabled = false;
+    openRouterLoginStatusEl.classList.add("error");
+    openRouterLoginStatusEl.textContent = errorText(error);
+    setSettingsError(`Could not start OpenRouter sign-in: ${errorText(error)}`);
+  }
 }
 
 function updateSettingsModeSections(): void {
@@ -1880,9 +1929,13 @@ function bindEvents(): void {
     modelInput.value = choice.defaultModel;
     baseURLInput.value = "";
     apiKeyInput.value = "";
+    extraKeysInput.value = "";
     updateProviderFields();
   });
 
+  btnOpenRouterLogin.addEventListener("click", () => {
+    void beginOpenRouterWebLogin();
+  });
   btnFetchModels.addEventListener("click", () => {
     void fetchLocalCatalog();
   });
@@ -1938,6 +1991,7 @@ function bindEvents(): void {
     next.smallModel = smallModelInput.value.trim();
     next.baseURL = baseURLInput.value.trim();
     next.apiKey = apiKeyInput.value.trim();
+    next.extraApiKeys = extraKeysInput.value;
     next.serverUrl = serverURLInput.value.trim().replace(/\/+$/, "");
     next.token = tokenInput.value.trim();
     next.remoteModel = remoteModelSelect.value;
@@ -2041,6 +2095,31 @@ async function init(): Promise<void> {
   const serverParam = params.get("server");
   const tokenParam = params.get("token");
 
+  let oauthNotice: { text: string; ok: boolean } | null = null;
+  if (params.has("code") || params.has("error")) {
+    try {
+      const completed = await handleOpenRouterCallback(location.search);
+      if (completed) {
+        settings = applyWebLoginDraft(settings, completed.key, completed.draft);
+        oauthNotice = {
+          text: `Signed in to OpenRouter — key ${maskSecret(completed.key)} saved.`,
+          ok: true,
+        };
+      }
+    } catch (error) {
+      oauthNotice = { text: `OpenRouter sign-in failed: ${errorText(error)}`, ok: false };
+    }
+    try {
+      const clean = new URL(location.href);
+      for (const key of ["code", "state", "error", "error_description"]) {
+        clean.searchParams.delete(key);
+      }
+      history.replaceState(null, "", `${clean.pathname}${clean.search}${clean.hash}`);
+    } catch {
+      // Ignore history failures (for example sandboxed frames).
+    }
+  }
+
   if (serverParam) {
     settings.mode = "remote";
     settings.serverUrl = serverParam.trim().replace(/\/+$/, "");
@@ -2077,6 +2156,17 @@ async function init(): Promise<void> {
   updateComposerUI();
   autoGrowPrompt();
   promptEl.focus();
+
+  if (oauthNotice) {
+    openSettings();
+    if (oauthNotice.ok) {
+      openRouterLoginStatusEl.classList.remove("error");
+      openRouterLoginStatusEl.textContent = oauthNotice.text;
+      setSettingsError("");
+    } else {
+      setSettingsError(oauthNotice.text);
+    }
+  }
 
   const versionEl = document.getElementById("app-version");
   if (versionEl) versionEl.textContent = `${NAME} v${VERSION}`;

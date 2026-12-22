@@ -40,6 +40,9 @@ const SENSITIVE_ENV_KEYS = [
   "FREECODE_HOST",
   "FREECODE_PORT",
   "FREECODE_CORS",
+  "FREECODE_OAUTH_AUTHORIZE_URL",
+  "FREECODE_OAUTH_EXCHANGE_URL",
+  "BROWSER",
 ];
 
 function cleanEnv(overrides: Record<string, string>): NodeJS.ProcessEnv {
@@ -666,6 +669,254 @@ describe("freecode CLI", () => {
       assert.equal(exists, false);
     } finally {
       await provider.close();
+    }
+  });
+
+  it("auth add/list/remove manage multiple provider keys in config", async () => {
+    const authConfigDir = path.join(tempDir, "auth-cli-config");
+    const authEnv = {
+      ...baseEnv,
+      FREECODE_CONFIG_DIR: authConfigDir,
+      FREECODE_DATA_DIR: path.join(tempDir, "auth-cli-data"),
+      TEAM_KEY: "sk-or-team-secret",
+    };
+    const authConfigPath = path.join(authConfigDir, "config.json");
+
+    const addPrimary = await runCli(
+      ["auth", "add", "openrouter", "--api-key", "sk-or-primary-secret", "--json"],
+      { cwd: projectDir, env: authEnv },
+    );
+    assert.equal(addPrimary.code, 0, addPrimary.stderr);
+    const primaryJson = JSON.parse(addPrimary.stdout) as {
+      savedAs: string;
+      accountCount: number;
+      maskedKey: string;
+      configPath: string;
+    };
+    assert.equal(primaryJson.savedAs, "primary");
+    assert.equal(primaryJson.accountCount, 1);
+    assert.equal(primaryJson.configPath, authConfigPath);
+    assert.equal(primaryJson.maskedKey, "sk-o\u2026cret");
+    assert.doesNotMatch(addPrimary.stdout, /sk-or-primary-secret/);
+
+    const addWork = await runCli(
+      [
+        "auth",
+        "add",
+        "openrouter",
+        "--api-key",
+        "sk-or-work-secret",
+        "--label",
+        "work",
+        "--json",
+      ],
+      { cwd: projectDir, env: authEnv },
+    );
+    assert.equal(addWork.code, 0, addWork.stderr);
+    const workJson = JSON.parse(addWork.stdout) as {
+      savedAs: string;
+      accountCount: number;
+      label: string;
+    };
+    assert.equal(workJson.savedAs, "account");
+    assert.equal(workJson.accountCount, 2);
+    assert.equal(workJson.label, "work");
+    assert.doesNotMatch(addWork.stdout, /sk-or-work-secret/);
+
+    const addEnv = await runCli(
+      [
+        "auth",
+        "add",
+        "openrouter",
+        "--api-key-env",
+        "TEAM_KEY",
+        "--label",
+        "team",
+        "--json",
+      ],
+      { cwd: projectDir, env: authEnv },
+    );
+    assert.equal(addEnv.code, 0, addEnv.stderr);
+    const envJson = JSON.parse(addEnv.stdout) as { apiKeyEnv: string; accountCount: number };
+    assert.equal(envJson.apiKeyEnv, "TEAM_KEY");
+    assert.equal(envJson.accountCount, 3);
+
+    const listJson = await runCli(["auth", "list", "openrouter", "--json"], {
+      cwd: projectDir,
+      env: authEnv,
+    });
+    assert.equal(listJson.code, 0, listJson.stderr);
+    const listed = JSON.parse(listJson.stdout) as {
+      providers: Array<{ id: string; accounts: Array<{ label?: string; source: string; maskedKey: string }> }>;
+    };
+    assert.equal(listed.providers[0]?.id, "openrouter");
+    assert.deepEqual(
+      listed.providers[0]?.accounts.map((account) => [account.label, account.source]),
+      [
+        [undefined, "apiKey"],
+        ["work", "account"],
+        ["team", "account"],
+      ],
+    );
+    assert.doesNotMatch(listJson.stdout, /sk-or-primary-secret|sk-or-work-secret/);
+
+    const listHuman = await runCli(["auth", "list", "openrouter"], {
+      cwd: projectDir,
+      env: authEnv,
+    });
+    assert.equal(listHuman.code, 0, listHuman.stderr);
+    assert.match(listHuman.stdout, /openrouter \(openai\)/);
+    assert.match(listHuman.stdout, /work/);
+    assert.match(listHuman.stdout, /env:TEAM_KEY/);
+    assert.doesNotMatch(listHuman.stdout, /sk-or-work-secret/);
+
+    const duplicate = await runCli(["auth", "add", "openrouter", "--api-key", "sk-or-work-secret"], {
+      cwd: projectDir,
+      env: authEnv,
+    });
+    assert.equal(duplicate.code, 1);
+    assert.match(duplicate.stderr, /already configured/);
+
+    const removeLabel = await runCli(["auth", "remove", "openrouter", "team", "--json"], {
+      cwd: projectDir,
+      env: authEnv,
+    });
+    assert.equal(removeLabel.code, 0, removeLabel.stderr);
+    const removed = JSON.parse(removeLabel.stdout) as {
+      removed: { slot: string; label?: string; apiKeyEnv?: string };
+      remaining: number;
+    };
+    assert.equal(removed.removed.label, "team");
+    assert.equal(removed.removed.apiKeyEnv, "TEAM_KEY");
+    assert.equal(removed.remaining, 2);
+    const stored = JSON.parse(await fs.readFile(authConfigPath, "utf8")) as {
+      provider?: { openrouter?: { apiKey?: string; accounts?: Array<{ label?: string }> } };
+    };
+    assert.equal(stored.provider?.openrouter?.apiKey, "sk-or-primary-secret");
+    assert.deepEqual(
+      stored.provider?.openrouter?.accounts?.map((account) => account.label),
+      ["work"],
+    );
+
+    const custom = await runCli(
+      [
+        "auth",
+        "add",
+        "myrelay",
+        "--type",
+        "openai",
+        "--base-url",
+        "http://127.0.0.1:1234/v1",
+        "--api-key",
+        "relay-key",
+        "--label",
+        "local",
+      ],
+      { cwd: projectDir, env: authEnv },
+    );
+    assert.equal(custom.code, 0, custom.stderr);
+    assert.match(custom.stdout, /Added key rela\u2026-key \(local\)/);
+
+    const customMissingBase = await runCli(
+      ["auth", "add", "otherrelay", "--type", "openai", "--api-key", "k"],
+      { cwd: projectDir, env: authEnv },
+    );
+    assert.equal(customMissingBase.code, 1);
+    assert.match(customMissingBase.stderr, /requires --base-url/);
+
+    const missingKey = await runCli(["auth", "add", "openrouter"], {
+      cwd: projectDir,
+      env: authEnv,
+    });
+    assert.equal(missingKey.code, 1);
+    assert.match(missingKey.stderr, /Pass --api-key/);
+
+    const badSub = await runCli(["auth", "bogus"], { cwd: projectDir, env: authEnv });
+    assert.equal(badSub.code, 1);
+    assert.match(badSub.stderr, /Unknown auth subcommand: bogus/);
+  });
+
+  it("auth login and init --login complete manual OAuth flows", async () => {
+    const exchangeBodies: Array<Record<string, unknown>> = [];
+    const exchange = await startTestHttpServer(async (req, res) => {
+      const body = JSON.parse(await readRequestBody(req)) as Record<string, unknown>;
+      exchangeBodies.push(body);
+      res.writeHead(200, { "content-type": "application/json" });
+      res.end(JSON.stringify({ key: `sk-or-cli-${String(body.code)}` }));
+    });
+    try {
+      const loginConfigDir = path.join(tempDir, "auth-login-config");
+      const loginEnv = {
+        ...baseEnv,
+        FREECODE_CONFIG_DIR: loginConfigDir,
+        FREECODE_DATA_DIR: path.join(tempDir, "auth-login-data"),
+        FREECODE_OAUTH_AUTHORIZE_URL: "http://auth.test/auth",
+        FREECODE_OAUTH_EXCHANGE_URL: exchange.url,
+      };
+      const login = await runCli(
+        ["auth", "login", "openrouter", "--manual", "--label", "personal"],
+        {
+          cwd: projectDir,
+          env: loginEnv,
+          stdin: "http://localhost/?code=login-code\n",
+        },
+      );
+      assert.equal(login.code, 0, login.stderr);
+      assert.match(login.stdout, /http:\/\/auth\.test\/auth\?code_challenge=/);
+      assert.match(login.stdout, /Signed in to OpenRouter/);
+      assert.doesNotMatch(login.stdout, /sk-or-cli-login-code/);
+      assert.equal(exchangeBodies[0]?.code, "login-code");
+      assert.equal(exchangeBodies[0]?.code_challenge_method, "S256");
+      const loginConfig = JSON.parse(
+        await fs.readFile(path.join(loginConfigDir, "config.json"), "utf8"),
+      ) as { provider?: { openrouter?: { accounts?: Array<{ label?: string; apiKey?: string }> } } };
+      assert.deepEqual(loginConfig.provider?.openrouter?.accounts, [
+        { label: "personal", apiKey: "sk-or-cli-login-code" },
+      ]);
+
+      const unsupported = await runCli(["auth", "login", "anthropic"], {
+        cwd: projectDir,
+        env: loginEnv,
+      });
+      assert.equal(unsupported.code, 1);
+      assert.match(unsupported.stderr, /only available for OpenRouter/);
+
+      const initConfig = path.join(tempDir, "init-login.json");
+      const init = await runCli(
+        [
+          "init",
+          "--provider",
+          "openrouter",
+          "--login",
+          "--manual",
+          "--model",
+          "anthropic/claude-sonnet-4.5",
+          "--config",
+          initConfig,
+        ],
+        {
+          cwd: projectDir,
+          env: {
+            ...loginEnv,
+            FREECODE_CONFIG_DIR: path.join(tempDir, "init-login-config-dir"),
+          },
+          stdin: "init-code\n",
+        },
+      );
+      assert.equal(init.code, 0, init.stderr);
+      assert.match(init.stdout, /Starting OpenRouter sign-in/);
+      assert.match(init.stdout, /Signed in to OpenRouter/);
+      assert.doesNotMatch(init.stdout, /sk-or-cli-init-code/);
+      assert.equal(exchangeBodies[1]?.code, "init-code");
+      const initData = JSON.parse(await fs.readFile(initConfig, "utf8")) as {
+        model?: string;
+        provider?: { openrouter?: { apiKey?: string } };
+      };
+      assert.equal(initData.model, "openrouter/anthropic/claude-sonnet-4.5");
+      assert.equal(initData.provider?.openrouter?.apiKey, "sk-or-cli-init-code");
+      assert.equal((await fs.stat(initConfig)).mode & 0o777, 0o600);
+    } finally {
+      await exchange.close();
     }
   });
 });
