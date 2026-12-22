@@ -12,6 +12,7 @@ import {
   removeTempDir,
   startTestHttpServer,
   sseChunk,
+  waitFor,
 } from "./helpers.ts";
 
 const cliPath = fileURLToPath(new URL("../src/cli.ts", import.meta.url));
@@ -669,6 +670,52 @@ describe("freecode CLI", () => {
       assert.equal(exists, false);
     } finally {
       await provider.close();
+    }
+  });
+
+  it("init offers to open the selected provider API-key page before key entry", { skip: process.platform === "win32" }, async () => {
+    const openedUrlPath = path.join(tempDir, "opened-api-key-page.txt");
+    const browserScript = path.join(tempDir, "fake-browser.cjs");
+    await fs.writeFile(
+      browserScript,
+      `#!/usr/bin/env node\nrequire("node:fs").writeFileSync(process.env.FREECODE_BROWSER_URL_FILE, process.argv[2] || "");\n`,
+      "utf8",
+    );
+    await fs.chmod(browserScript, 0o700);
+    const models = await startTestHttpServer((req, res) => {
+      assert.equal(req.url, "/v1/models");
+      res.writeHead(200, { "content-type": "application/json" });
+      res.end(JSON.stringify({ data: [{ id: "deepseek-chat" }] }));
+    });
+    try {
+      const configPath = path.join(tempDir, "deepseek-init.json");
+      const result = await runCli(
+        ["init", "--provider", "deepseek", "--base-url", `${models.url}/v1`, "--config", configPath],
+        {
+          cwd: projectDir,
+          env: {
+            ...baseEnv,
+            BROWSER: browserScript,
+            FREECODE_BROWSER_URL_FILE: openedUrlPath,
+          },
+          stdin: "\nsk-test-key\n\n\nn\n",
+        },
+      );
+      assert.equal(result.code, 0, `${result.stderr}\\nSTDOUT:\\n${result.stdout}`);
+      assert.match(result.stdout, /Open the DeepSeek API key page in your browser now\? \[Y\/n\]/);
+      assert.match(result.stdout, /After signing in, create or copy an API key and paste it below/);
+      assert.match(result.stdout, /Saved configuration/);
+      await waitFor(() => fs.access(openedUrlPath).then(() => true).catch(() => false));
+      assert.equal(await fs.readFile(openedUrlPath, "utf8"), "https://platform.deepseek.com/api_keys");
+      const saved = JSON.parse(await fs.readFile(configPath, "utf8")) as {
+        model?: string;
+        provider?: { deepseek?: { apiKey?: string; baseURL?: string } };
+      };
+      assert.equal(saved.model, "deepseek/deepseek-chat");
+      assert.equal(saved.provider?.deepseek?.apiKey, "sk-test-key");
+      assert.equal(saved.provider?.deepseek?.baseURL, `${models.url}/v1`);
+    } finally {
+      await models.close();
     }
   });
 

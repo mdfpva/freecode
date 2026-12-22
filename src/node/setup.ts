@@ -8,7 +8,7 @@ import { getPreset } from "../core/models.ts";
 import type { DiscoveredModel } from "../core/model-catalog.ts";
 import { fetchProviderModels, formatContextLength } from "../core/model-catalog.ts";
 import { getConfigDir } from "./paths.ts";
-import { obtainOpenRouterKey } from "./auth.ts";
+import { obtainOpenRouterKey, openUrlInBrowser } from "./auth.ts";
 import { isRecord, readRawConfig, resolveConfigTarget, writeRawConfig } from "./config-file.ts";
 
 type Env = Record<string, string | undefined>;
@@ -50,7 +50,8 @@ const SETUP_PROVIDERS: SetupProvider[] = [
     label: "OpenRouter (recommended — hundreds of models, many free)",
     type: "openai",
     presetId: "openrouter",
-    hint: "Create a key at https://openrouter.ai/keys (the public model catalog works even before you paste one).",
+    hint: "The public model catalog works even before you paste a key.",
+    keyHint: "https://openrouter.ai/keys",
   },
   {
     key: "anthropic",
@@ -211,19 +212,11 @@ export async function runInit(options: InitOptions): Promise<number> {
     terminal: Boolean(input.isTTY),
   });
   const lines = rl[Symbol.asyncIterator]();
-  let closed = false;
-  rl.on("close", () => {
-    closed = true;
-  });
 
   async function ask(question: string, fallback = ""): Promise<string> {
-    if (closed) {
-      throw new Error("Setup cancelled (no input). Pass flags such as --provider, --api-key, --model, or run interactively.");
-    }
     output.write(`${question}${fallback ? ` [${fallback}]` : ""} `);
     const result = await lines.next();
     if (result.done) {
-      closed = true;
       throw new Error("Setup cancelled (no input). Pass flags such as --provider, --api-key, --model, or run interactively.");
     }
     const value = result.value.trim();
@@ -266,7 +259,7 @@ export async function runInit(options: InitOptions): Promise<number> {
       }
     }
     if (provider.hint) output.write(`\n${provider.hint}\n`);
-    if (provider.keyHint) output.write(`API keys: ${provider.keyHint}\n`);
+    if (provider.keyHint) output.write(`API key page: ${provider.keyHint}\n`);
 
     const providerId = provider.providerId;
     const preset = provider.presetId ? getPreset(provider.presetId) : undefined;
@@ -325,6 +318,20 @@ export async function runInit(options: InitOptions): Promise<number> {
             if (batch) throw error;
             output.write(`Falling back to manual API key entry.\n`);
           }
+        }
+      }
+      if (!apiKey && !batch && provider.keyHint && !(keyEnv && env[keyEnv])) {
+        const answer = await ask(
+          `Open the ${provider.label} API key page in your browser now? [Y/n]`,
+          "y",
+        );
+        if (!/^n(o)?$/i.test(answer)) {
+          output.write(`Opening API key page: ${provider.keyHint}\n`);
+          const opened = await openUrlInBrowser(provider.keyHint);
+          if (!opened) {
+            output.write(`Could not open a browser automatically. Visit ${provider.keyHint}\n`);
+          }
+          output.write("After signing in, create or copy an API key and paste it below.\n");
         }
       }
       if (!apiKey) {

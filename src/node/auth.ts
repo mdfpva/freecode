@@ -68,38 +68,46 @@ function oauthExchangeUrl(env: Env, override?: string): string {
 
 /** Open a URL with the platform browser. Resolves false when no opener could be spawned. */
 export function openUrlInBrowser(url: string): Promise<boolean> {
+  const configuredBrowser = process.env.BROWSER?.trim();
+  const launchers: Array<{ command: string; args: string[] }> = configuredBrowser
+    ? [{ command: configuredBrowser, args: [url] }]
+    : process.platform === "darwin"
+      ? [{ command: "open", args: [url] }]
+      : process.platform === "win32"
+        ? [{ command: "cmd", args: ["/c", "start", "", url] }]
+        : process.env.PREFIX
+          ? [
+              { command: "termux-open-url", args: [url] },
+              { command: "xdg-open", args: [url] },
+            ]
+          : [{ command: "xdg-open", args: [url] }];
+
   return new Promise((resolve) => {
-    let command: string;
-    let args: string[];
-    if (process.platform === "darwin") {
-      command = "open";
-      args = [url];
-    } else if (process.platform === "win32") {
-      command = "cmd";
-      args = ["/c", "start", "", url];
-    } else {
-      command = process.env.BROWSER?.trim() || "xdg-open";
-      args = [url];
-    }
-    let settled = false;
-    try {
-      const child = spawn(command, args, { detached: true, stdio: "ignore" });
-      child.once("error", () => {
-        if (!settled) {
+    const tryLauncher = (index: number): void => {
+      const launcher = launchers[index];
+      if (!launcher) {
+        resolve(false);
+        return;
+      }
+      let settled = false;
+      try {
+        const child = spawn(launcher.command, launcher.args, { detached: true, stdio: "ignore" });
+        child.once("error", () => {
+          if (settled) return;
           settled = true;
-          resolve(false);
-        }
-      });
-      child.once("spawn", () => {
-        child.unref();
-        if (!settled) {
+          tryLauncher(index + 1);
+        });
+        child.once("spawn", () => {
+          if (settled) return;
           settled = true;
+          child.unref();
           resolve(true);
-        }
-      });
-    } catch {
-      resolve(false);
-    }
+        });
+      } catch {
+        tryLauncher(index + 1);
+      }
+    };
+    tryLauncher(0);
   });
 }
 

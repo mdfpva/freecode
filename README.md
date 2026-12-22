@@ -45,7 +45,7 @@ node bin/freecode.js
 node bin/freecode.js serve
 ```
 
-`freecode init` writes the provider, model, optional small model, and auto-approve choice to the global config (or `./freecode.json` with `--project`). Use `--provider`, `--api-key`, `--base-url`, `--model`, `--small-model`, and `--auto` to skip prompts in scripts. To explore OpenRouter's live catalog and keep only free models:
+`freecode init` writes the provider, model, optional small model, and auto-approve choice to the global config (or `./freecode.json` with `--project`). Use `--provider`, `--api-key`, `--base-url`, `--model`, `--small-model`, and `--auto` to skip prompts in scripts. In interactive setup, providers with a key-creation page (including DeepSeek) offer to open that page in your browser before asking you to paste the key. The provider's dashboard does not expose existing API keys to FreeCode; create/copy the key there and paste it back. OpenRouter additionally supports the OAuth flow that can create and return a key directly. To explore OpenRouter's live catalog and keep only free models:
 
 ```bash
 node bin/freecode.js models --refresh --provider openrouter --free
@@ -100,7 +100,7 @@ Options:
 
 Serve options: `--host <host>` (default `127.0.0.1`), `--port <port>` (default `4096`), `--cors`, `--token <token>`.
 
-`init` options: `--provider <id>` (`openrouter`, `anthropic`, `openai`, `deepseek`, `groq`, `mistral`, `xai`, `ollama`, `custom-openai`, `custom-anthropic`, or `mock`), `--api-key <key>`, `--base-url <url>`, `--model <provider/model>` (or a bare ID for the chosen provider), `--small-model <model>`, `--project` (write `./freecode.json` instead of the global config), `--auto`, and `--config <path>`. Flags skip the matching questions; with a provider plus `--model` (or `--provider mock`) setup runs non-interactively. Custom/OpenAI/Anthropic presets and `OPENROUTER_API_KEY` etc. are validated before writing, the config is written with mode `0600` on POSIX, and the API key is never echoed in output. Existing unrelated config fields are preserved.
+`init` options: `--provider <id>` (`openrouter`, `anthropic`, `openai`, `deepseek`, `groq`, `mistral`, `xai`, `ollama`, `custom-openai`, `custom-anthropic`, or `mock`), `--api-key <key>`, `--base-url <url>`, `--model <provider/model>` (or a bare ID for the chosen provider), `--small-model <model>`, `--project` (write `./freecode.json` instead of the global config), `--auto`, `--login` (OpenRouter OAuth), `--manual` (headless OAuth code entry), `--no-browser` (OAuth callback without launching a browser), and `--config <path>`. Flags skip the matching questions; with a provider plus `--model` (or `--provider mock`) setup runs non-interactively. Custom/OpenAI/Anthropic presets and `OPENROUTER_API_KEY` etc. are validated before writing, the config is written with mode `0600` on POSIX, and the API key is never echoed in output. Existing unrelated config fields are preserved.
 
 Browser sign-in and multiple accounts:
 
@@ -359,7 +359,7 @@ npm run build            # tsc -p tsconfig.build.json + esbuild web bundle into 
 npm run build:lite       # single-file dist/freecode-lite.mjs with embedded PWA
 npm run build:sea        # native Node SEA binary (dist/freecode[.exe]) via postject
 npm run build:apk        # signed Android WebView APK (needs Android SDK; add -- --bootstrap-sdk)
-npm test                 # node --test on test/*.test.ts (150 tests across 16 files)
+npm test                 # node --test on test/*.test.ts (167 tests across 17 files)
 npm run test:coverage    # Node's built-in coverage reporter
 npm run smoke:web        # headless Chrome end-to-end check of the web UI/PWA
 ```
