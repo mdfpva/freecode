@@ -351,6 +351,13 @@ Node.js cannot run on iOS, so use the web app/PWA in Safari (or Chrome/Edge on i
 
 ## Development
 
+The root `Makefile` offers standard build cleanup targets:
+
+- `make all` builds the `dist/` JavaScript/web output and native `dist/freecode` SEA executable.
+- `make clean` removes generated build/coverage artifacts but preserves configs, including `dist/freecode.json` if one exists.
+- `make fclean` also removes `freecode.json`, `dist/freecode.json`, and the default global `config.json`; it deliberately keeps saved sessions. Override `PROJECT_CONFIG`, `DIST_PROJECT_CONFIG`, or `GLOBAL_CONFIG`, and set `EXTRA_CONFIG=/path/to/file` for a custom config created with `--config`. **This removes configuration files even if you edited them manually.**
+- `make re` runs `fclean` followed by `all` in order.
+
 ```bash
 npm install              # install dev dependencies
 npm run dev -- --model mock/echo "hi"   # run the CLI directly from TypeScript sources
