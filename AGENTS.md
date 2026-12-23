@@ -21,6 +21,7 @@ Verified on Node v22.23.5, npm 10.9.9, TypeScript 7.1.2 (Linux). There is no lin
 | Makefile build (JS/web output + native SEA executable) | `make all` |
 | Makefile cleanup (generated artifacts only) | `make clean` |
 | Makefile full cleanup (also removes standard FreeCode config files; preserves session data) | `make fclean` |
+| Makefile super-clean (also removes dependencies, FreeCode data, and sessions) | `make sfclean` |
 | Makefile rebuild (`fclean` then `all`, sequentially) | `make re` |
 | Guided config setup | `node bin/freecode.js init` (also `--provider --api-key --base-url --model --small-model --project --auto --login --manual --no-browser --config`; interactive setup offers to open provider API-key pages) |
 | Live model catalog | `node bin/freecode.js models --refresh [--provider <id>] [--free] [--json]` |

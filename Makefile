@@ -6,10 +6,11 @@ PROJECT_CONFIG ?= freecode.json
 DIST_PROJECT_CONFIG ?= dist/freecode.json
 CONFIG_DIR ?= $(if $(FREECODE_CONFIG_DIR),$(FREECODE_CONFIG_DIR),$(if $(XDG_CONFIG_HOME),$(XDG_CONFIG_HOME)/freecode,$(HOME)/.config/freecode))
 GLOBAL_CONFIG ?= $(CONFIG_DIR)/config.json
+DATA_DIR ?= $(if $(FREECODE_DATA_DIR),$(FREECODE_DATA_DIR),$(if $(XDG_DATA_HOME),$(XDG_DATA_HOME)/freecode,$(HOME)/.local/share/freecode))
 # Set EXTRA_CONFIG=/path/to/config.json to include a custom --config file in fclean.
 EXTRA_CONFIG ?= $(FREECODE_CONFIG)
 
-.PHONY: all clean fclean re
+.PHONY: all clean fclean sfclean re
 
 all:
 	$(NPM) run build
@@ -30,6 +31,14 @@ fclean: clean
 	@if [ -n "$(EXTRA_CONFIG)" ]; then rm -f "$(EXTRA_CONFIG)"; fi
 	@rmdir dist 2>/dev/null || true
 	@rmdir "$(CONFIG_DIR)" 2>/dev/null || true
+
+# Start over: remove installed dependencies, project-local FreeCode data,
+# all default configs/build outputs, and the full FreeCode data dir (including sessions).
+sfclean:
+	@node -e 'const path=require("node:path"); const target=path.resolve(process.argv[1]); const cwd=process.cwd(); const home=path.resolve(process.env.HOME || process.env.USERPROFILE || cwd); if (target===path.parse(target).root || target===home || target===cwd || cwd.startsWith(target+path.sep)) { console.error(`Refusing unsafe DATA_DIR: $${target}`); process.exit(1); }' "$(DATA_DIR)"
+	$(MAKE) fclean
+	rm -rf node_modules .freecode
+	@node -e 'require("node:fs").rmSync(require("node:path").resolve(process.argv[1]), { recursive: true, force: true });' "$(DATA_DIR)"
 
 # Keep the requested order even when make is invoked with -j.
 re:
