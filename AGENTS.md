@@ -18,7 +18,7 @@ Verified on Node v22.23.5, npm 10.9.9, TypeScript 7.1.2 (Linux). There is no lin
 | Install dev dependencies | `npm install` |
 | Run from source (needs Node 22.6+ for native `.ts` type stripping) | `npm run dev -- --model mock/echo "hello"` or `node src/cli.ts --version` |
 | Build (emit `dist/` + bundle web UI into `dist/web/`) | `npm run build` |
-| Makefile build (JS/web output + native SEA executable) | `make all` |
+| Makefile build (installs dependencies, then emits JS/web output + native SEA executable) | `make all` |
 | Makefile cleanup (generated artifacts only) | `make clean` |
 | Makefile full cleanup (also removes standard FreeCode config files; preserves session data) | `make fclean` |
 | Makefile super-clean (also removes dependencies, FreeCode data, and sessions) | `make sfclean` |

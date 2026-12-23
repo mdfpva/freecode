@@ -353,10 +353,10 @@ Node.js cannot run on iOS, so use the web app/PWA in Safari (or Chrome/Edge on i
 
 The root `Makefile` offers standard build cleanup targets:
 
-- `make all` builds the `dist/` JavaScript/web output and native `dist/freecode` SEA executable.
+- `make all` runs `npm install`, then builds the `dist/` JavaScript/web output and native `dist/freecode` SEA executable. It can be run directly after `make sfclean`.
 - `make clean` removes generated build/coverage artifacts but preserves configs, including `dist/freecode.json` if one exists.
 - `make fclean` also removes `freecode.json`, `dist/freecode.json`, and the default global `config.json`; it deliberately keeps saved sessions. Override `PROJECT_CONFIG`, `DIST_PROJECT_CONFIG`, or `GLOBAL_CONFIG`, and set `EXTRA_CONFIG=/path/to/file` for a custom config created with `--config`. **This removes configuration files even if you edited them manually.**
-- `make sfclean` runs `fclean`, removes `node_modules`, `.freecode/`, and the FreeCode data directory (including saved sessions). It preserves source files, Git history, lockfiles, and user `AGENTS.md` files. Run `npm install` before compiling again. `DATA_DIR` or `FREECODE_DATA_DIR` selects the data directory; the target refuses to delete `/`, your home directory, or the project directory itself.
+- `make sfclean` runs `fclean`, removes `node_modules`, `.freecode/`, and the FreeCode data directory (including saved sessions). It preserves source files, Git history, lockfiles, and user `AGENTS.md` files. Run `make all` afterward; it reinstalls dependencies automatically. `DATA_DIR` or `FREECODE_DATA_DIR` selects the data directory; the target refuses to delete `/`, your home directory, or the project directory itself.
 - `make re` runs `fclean` followed by `all` in order.
 
 ```bash

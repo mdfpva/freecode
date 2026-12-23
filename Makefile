@@ -13,6 +13,7 @@ EXTRA_CONFIG ?= $(FREECODE_CONFIG)
 .PHONY: all clean fclean sfclean re
 
 all:
+	$(NPM) install
 	$(NPM) run build
 	$(NPM) run build:sea
 
